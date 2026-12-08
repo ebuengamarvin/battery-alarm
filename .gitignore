@@ -1,0 +1,37 @@
+# Python bytecode / caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Packaging / build output (Phase 6: PyInstaller etc.)
+build/
+dist/
+*.egg-info/
+*.spec
+
+# Logs (Phase 4 writes a timestamped log file)
+*.log
+logs/
+
+# Local user config (Phase 5) - keep any *.example.* template tracked
+config.local.*
+*.local.json
+*.local.toml
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+
+# OS files
+.DS_Store
+Thumbs.db
