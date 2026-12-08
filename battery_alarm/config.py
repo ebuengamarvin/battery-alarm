@@ -1,0 +1,17 @@
+"""All tunable values live here, never inside logic modules.
+
+Only READ_INTERVAL_SECONDS is used in Phase 1. The rest are declared now
+so later phases have one place to read from (and Phase 5 can override them
+from a config file or CLI args).
+"""
+
+# --- Phase 1 ---
+# How often the Phase 1 console reader prints (seconds).
+READ_INTERVAL_SECONDS: float = 3.0
+
+# --- Used in later phases ---
+LOW_THRESHOLD_PERCENT: float = 30.0   # alarm triggers at or below this
+REARM_ABOVE_PERCENT: float = 32.0     # after stopping, re-arm only above this
+CHECK_INTERVAL_SECONDS: float = 30.0  # main loop poll interval (Phase 4)
+ALARM_REPEAT_SECONDS: float = 5.0     # gap between repeated alerts (Phase 3)
+SNOOZE_SECONDS: float = 300.0         # 5 minutes (Phase 5)
