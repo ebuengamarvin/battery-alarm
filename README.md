@@ -8,8 +8,8 @@ approved before the next one starts.
 
 | Alarm | Triggers when | Keeps repeating while | Stops when | Re-arms when |
 |---|---|---|---|---|
-| **Low battery** | battery <= 30% **and** not charging | still <= 30% and not charging | charger plugged in **or** battery > 30% | battery > 32% |
-| **High battery** (new) | charging **and** battery >= 80% | still charging | charger unplugged (or battery drops below 80%) | battery < 78% (proposed, see open questions) |
+| **Low battery** | battery <= 30% **and** not charging | still <= 30% and not charging | charger plugged in **or** battery > 30% | Charger stop: at once (unplug at <= 30% rings again). Battery rose above 30% on its own: only above 32% |
+| **High battery** (new) | charging **and** battery >= 80% | still charging | charger unplugged (or battery drops below 80%) | battery < 78% |
 
 The two alarms use different messages and sounds so you can tell them apart.
 Only one alarm can be active at a time (they are mutually exclusive: one needs
@@ -24,15 +24,15 @@ configurable from a config file / CLI in Phase 5). None are hardcoded in logic.
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Battery reading (psutil), console output, unit tests | Built (manual unplug test on your laptop pending) |
-| 2 | Pure decision function, low **and** high alarm, table-driven tests | **Built, awaiting your approval** |
-| 3 | Desktop notification + repeating sound, non-blocking | Not started |
+| 2 | Pure decision function, low **and** high alarm, table-driven tests | **Approved** (with the charger re-arm change applied) |
+| 3 | Desktop notification + repeating sound, non-blocking | **Built, awaiting your approval** |
 | 4 | Main monitoring loop, Ctrl+C shutdown, file logging | Not started |
 | 5 | Snooze, configurable thresholds/volume, config validation | Not started |
 | 6 | Background running, startup setup per OS, packaging | Not started |
 
 ## Project structure
 
-Current (Phases 1-2):
+Current (Phases 1-3):
 
     battery-alarm/
     ├── .gitignore
@@ -44,15 +44,21 @@ Current (Phases 1-2):
     │   ├── battery.py      # Phase 1: battery reading layer (psutil)
     │   ├── __main__.py     # Phase 1 CLI
     │   ├── decision.py     # Phase 2: pure decision logic (state machine)
-    │   └── simulate.py     # Phase 2: feed fake readings through decide()
+    │   ├── simulate.py     # Phase 2: feed fake readings through decide()
+    │   ├── alarm.py        # Phase 3: notification + repeating sound
+    │   ├── controller.py   # Phase 3: turns state changes into start/stop
+    │   └── trigger.py      # Phase 3: ring the real alarm for a fake value
     └── tests/
         ├── __init__.py
         ├── test_battery.py     # Phase 1
         ├── test_decision.py    # Phase 2
-        └── test_simulate.py    # Phase 2
+        ├── test_simulate.py    # Phase 2
+        ├── test_alarm.py       # Phase 3
+        ├── test_controller.py  # Phase 3
+        └── test_trigger.py     # Phase 3
 
-Planned additions: `alarm.py` (Phase 3), `monitor.py` + logging (Phase 4),
-snooze/config loading (Phase 5).
+Planned additions: `monitor.py` + logging (Phase 4), snooze/config loading
+(Phase 5).
 
 ---
 
@@ -150,7 +156,7 @@ Expected: `10 passed`.
 
 ---
 
-## Phase 2: Decision logic (built, awaiting approval)
+## Phase 2: Decision logic (approved)
 
 A pure function with no sound, UI, clock or I/O (`battery_alarm/decision.py`):
 
@@ -167,23 +173,26 @@ what Phase 5 will use.
 | `IDLE` | Armed, nothing ringing |
 | `LOW_ALARM` | Ringing: percent <= 30 and not charging |
 | `HIGH_ALARM` | Ringing: charging and percent >= 80 |
-| `LOW_LOCKOUT` | Low alarm stopped; silent until percent > 32 |
+| `LOW_LOCKOUT` | Low alarm stopped because the battery rose above 30% by itself while unplugged; silent until percent > 32 or the charger is plugged in |
 | `HIGH_LOCKOUT` | High alarm stopped; silent until percent < 78 |
 
-`state.is_ringing` is true only for `LOW_ALARM` and `HIGH_ALARM`; Phase 4 will
-use it to start/stop the sound.
+`state.is_ringing` is true only for `LOW_ALARM` and `HIGH_ALARM`.
 
 ### Rules as implemented
 
 - `IDLE` -> `LOW_ALARM` when unplugged and percent <= 30.
 - `IDLE` -> `HIGH_ALARM` when charging and percent >= 80.
-- `LOW_ALARM` keeps ringing while still unplugged and <= 30. It goes to
-  `LOW_LOCKOUT` when the charger is plugged in **or** percent rises above 30.
+- `LOW_ALARM` keeps ringing while still unplugged and <= 30. It stops when:
+  - the **charger is plugged in** -> straight back to `IDLE` (no buffer, so
+    unplugging again at <= 30% rings again immediately), or
+  - the percent **rises above 30 while unplugged** -> `LOW_LOCKOUT` (the 32%
+    buffer that stops 30% <-> 31% flapping).
 - `HIGH_ALARM` keeps ringing while still charging and >= 80. It goes to
   `HIGH_LOCKOUT` when the charger is unplugged **or** percent drops below 80.
-- `LOW_LOCKOUT` returns to `IDLE` only when percent is **above** 32
-  (exactly 32 stays locked). `HIGH_LOCKOUT` returns to `IDLE` only when percent
-  is **below** 78 (exactly 78 stays locked).
+- `LOW_LOCKOUT` returns to `IDLE` when percent is **above** 32 (exactly 32
+  stays locked) or when the charger is plugged in.
+- `HIGH_LOCKOUT` returns to `IDLE` only when percent is **below** 78 (exactly
+  78 stays locked). Replugging at 85% stays silent.
 - A lockout is cleared first, then the new reading is evaluated in the same
   call, so a lockout can clear and an alarm start in a single reading.
 - Percent outside 0-100 or NaN raises `ValueError`. Invalid thresholds (they
@@ -192,14 +201,14 @@ use it to start/stop the sound.
 
 ### Run the tests
 
-    pytest -v                          # everything
     pytest tests/test_decision.py -v   # Phase 2 logic only
+    pytest -v                          # everything
 
-Expected: `86 passed` in total (Phase 1: 10, Phase 2: 76). The decision tests
-are table-driven: 37 single-step edge cases (exactly 30, 29, 31, 32, 33,
-charging at 10%, unplugged at 100%, 79/80/81% while charging, lockout
-boundaries, ...) and 9 multi-step sequences (30<->31 flapping, 79<->80
-flapping, the spec sequence, a full drain/charge cycle).
+The decision tests are table-driven: single-step edge cases (exactly 30, 29,
+31, 32, 33, charging at 10%, unplugged at 100%, 79/80/81% while charging,
+lockout boundaries, charger plugged in during an alarm, ...) and multi-step
+sequences (30<->31 flapping, 79<->80 flapping, the spec sequence, a charger
+blip at 15%, a full drain/charge cycle).
 
 ### Manual test (no battery needed)
 
@@ -210,48 +219,136 @@ add a trailing `c` when the charger is plugged in.
 
        python -m battery_alarm.simulate 35 30 28 28c 31c 33c
 
-   Expected states: `idle, low_alarm, low_alarm, low_lockout, low_lockout, idle`.
-   Ringing is `YES` only on steps 2 and 3.
+   Expected states: `idle, low_alarm, low_alarm, idle, idle, idle`. Ringing is
+   `YES` only on steps 2 and 3.
 
-2. Low-alarm flapping (must NOT re-trigger at 30 after dropping to 31):
+2. Low-alarm flapping (must NOT re-trigger at 30 after rising to 31):
 
        python -m battery_alarm.simulate 30 31 30 31 30
 
    Expected: `low_alarm`, then `low_lockout` for the rest.
 
-3. High alarm (charge to 80, unplug, drain below 78):
+3. Charger plugged in briefly at low battery (must ring again on unplug):
+
+       python -m battery_alarm.simulate 20 20c 21
+
+   Expected: `low_alarm, idle, low_alarm`.
+
+4. High alarm (charge to 80, unplug, drain below 78):
 
        python -m battery_alarm.simulate 75c 79c 80c 81c 81 77
 
    Expected: `idle, idle, high_alarm, high_alarm, high_lockout, idle`.
 
-4. High-alarm flapping:
+5. High-alarm flapping:
 
        python -m battery_alarm.simulate 79c 80c 79c 80c
 
    Expected: `idle, high_alarm, high_lockout, high_lockout`.
 
-5. Bad input is rejected: `python -m battery_alarm.simulate abc` prints
-   an error and exits with code 2.
+6. Bad input: `python -m battery_alarm.simulate abc` prints an error and exits
+   with code 2.
 
-### Behaviour to be aware of
+## Phase 3: Alarm output (built, awaiting approval)
 
-Taken literally, rule 4 ("after the alarm stops, re-arm only above 32%")
-means: if the charger stops the low alarm at 20% and you unplug again at 21%,
-the alarm stays silent until the battery has been above 32% at some point.
-This is pinned by a test
-(`test_documented_behaviour_replug_at_low_percent_stays_silent`). See open
-question 5.
+Desktop notification plus a repeating sound, using only OS built-ins and the
+standard library. The alarm runs in a background thread, so the main loop is
+never blocked.
 
-## Phase 3: Alarm output (planned)
+### Modules
 
-- Desktop notification plus a repeating sound using built-in OS options where
-  possible, on Windows, macOS and Linux.
-- Repeats every `ALARM_REPEAT_SECONDS` until stopped, in a background thread
-  so the main loop never freezes.
-- Separate message and sound for the low and high alarm.
-- Tests mock the alarm layer and verify start/stop calls. Manual test: trigger
-  with a fake battery value.
+| File | Role |
+|---|---|
+| `alarm.py` | `RepeatingAlarm` (`start(kind)`, `stop()`, `is_running`, `kind`), the per-OS command builders, and the default sound/notification backends |
+| `controller.py` | `sync_alarm(alarm, previous_state, current_state)`: starts the alarm when entering `LOW_ALARM`/`HIGH_ALARM`, stops it when leaving, does nothing otherwise |
+| `trigger.py` | Manual test tool: rings the real alarm for a fake battery value |
+
+### How it behaves
+
+- `start(kind)` shows a desktop notification straight away and then plays the
+  sound every `ALARM_REPEAT_SECONDS` (5 s) until `stop()`. The notification is
+  re-sent every `NOTIFICATION_REPEAT_SECONDS` (60 s) so it is not lost, without
+  flooding the screen every 5 s.
+- `LOW` (plug in the charger) and `HIGH` (unplug the charger) have different
+  messages and different sounds.
+- `stop()` is immediate, even in the middle of the wait between repeats.
+- `start()` with the kind already running does nothing; `start()` with the
+  other kind switches; `stop()` when idle does nothing.
+- An error in a sound or notification command is logged once and never stops
+  the alarm or crashes the caller.
+- If the OS tool is missing or fails, it falls back to a console message
+  (`[BATTERY ALARM] ...` on stderr) and the terminal bell, so it is never
+  completely silent.
+
+### What each OS uses
+
+| OS | Notification | Sound |
+|---|---|---|
+| Linux | `notify-send` | `paplay` with a freedesktop sound file, else `canberra-gtk-play` |
+| macOS | `osascript` (`display notification`) | `afplay` with a system sound |
+| Windows | PowerShell balloon tip | `winsound.Beep` (standard library) |
+
+On Ubuntu Desktop these tools are normally already installed. Check with:
+
+    which notify-send paplay
+
+If one is missing (these are OS packages, not Python dependencies):
+
+    sudo apt install -y libnotify-bin pulseaudio-utils sound-theme-freedesktop
+
+### Run the tests
+
+    pytest tests/test_alarm.py tests/test_controller.py tests/test_trigger.py -v
+    pytest -v        # everything: 160 tests
+
+The tests cover:
+
+- The exact command built for each OS (with fake "installed tool" lookups, so
+  the Windows and macOS commands are checked from any machine), including
+  quote-escaping and missing-tool cases.
+- Fallback to the terminal bell and to the console message.
+- `RepeatingAlarm` with fake sound/notify functions: repeats until stopped,
+  nothing plays after `stop()`, notification count, same-kind start is a no-op,
+  kind switching, restart after stop, instant stop with a long interval,
+  `start()` returns while a sound is still playing, errors do not kill the loop,
+  invalid intervals are rejected.
+- **Mocked alarm layer:** `decide` + `sync_alarm` driven through sequences with
+  a mock alarm, asserting the exact `start(kind)` / `stop()` calls (for example
+  `35 -> 30 -> 28 -> plugged -> 31 -> 33` gives one `start(LOW)` and one
+  `stop()`; flapping 30/31 gives one of each, not repeated).
+- One end-to-end test with the real `RepeatingAlarm` and fake outputs.
+
+### Manual test (rings the real alarm)
+
+Turn your volume up, then from the project root with the venv active:
+
+1. Low alarm:
+
+       python -m battery_alarm.trigger --percent 20 --duration 15
+
+   Expected: a "Battery low" notification right away, a sound about every 5 s,
+   and a line `... main loop alive, Ns` every second (this shows the main loop
+   is not frozen). After 15 s it prints `Alarm stopped.` and exits.
+
+2. High alarm (different message and sound):
+
+       python -m battery_alarm.trigger --percent 85 --charging --duration 15
+
+3. No alarm for a normal value:
+
+       python -m battery_alarm.trigger --percent 50
+
+   Expected: `No alarm for 50% (not charging).`
+
+4. Run test 1 again and press **Ctrl+C** while it rings. The sound stops at
+   once and it prints `Interrupted.` and `Alarm stopped.` with no traceback.
+
+5. Fallback check (Linux/macOS): hide the OS tools by clearing PATH.
+
+       env PATH=/nonexistent .venv/bin/python -m battery_alarm.trigger --percent 20 --duration 6
+
+   Expected: a `[BATTERY ALARM] Battery low: ...` line and a terminal beep
+   instead of a desktop notification and sound.
 
 ## Phase 4: Main monitoring loop (planned)
 
@@ -292,28 +389,23 @@ question 5.
 | `HIGH_THRESHOLD_PERCENT` | 80.0 | High alarm at or above this while charging | Phase 2 |
 | `HIGH_REARM_BELOW_PERCENT` | 78.0 | High alarm re-arms only below this | Phase 2 |
 | `CHECK_INTERVAL_SECONDS` | 30.0 | Main loop poll interval | Phase 4 |
-| `ALARM_REPEAT_SECONDS` | 5.0 | Gap between repeated alerts | Phase 3 |
+| `ALARM_REPEAT_SECONDS` | 5.0 | Gap between repeated sounds | Phase 3 |
+| `NOTIFICATION_REPEAT_SECONDS` | 60.0 | Gap between repeated desktop notifications | Phase 3 |
+| `COMMAND_TIMEOUT_SECONDS` | 10.0 | Max time for one OS sound/notify command | Phase 3 |
 | `SNOOZE_SECONDS` | 300.0 | Snooze length | Phase 5 |
 
-## Decisions and open questions
+## Decisions
 
-Phase 2 was built using the defaults below (you asked me to proceed without
-answering). Tell me if any should change.
-
-| # | Question | Assumed in Phase 2 |
+| # | Question | Decision |
 |---|---|---|
-| 1 | Is "plugged in" the right meaning of "charging"? | Yes |
-| 2 | Is an unknown plug state treated as "not charging"? | Yes (never triggers the high alarm) |
-| 3 | High alarm re-arm rule | Option A: re-arm only below 78%. Replugging at 85% stays silent |
+| 1 | Is "plugged in" the right meaning of "charging"? | Yes (assumed, not yet confirmed) |
+| 2 | Is an unknown plug state treated as "not charging"? | Yes (assumed, not yet confirmed); it never triggers the high alarm |
+| 3 | High alarm re-arm rule | Re-arm only below 78%. Replugging at 85% stays silent |
 | 4 | Does the 80% alarm stop if the battery drops below 80% while plugged in? | Yes |
+| 5 | Re-arm after the charger stops the low alarm | **Decided by you:** alarm again as soon as you unplug at <= 30%. The 32% buffer applies only when the battery rose above 30% on its own while unplugged |
 
-**Open question 5 (new): re-arm after the charger stops the low alarm.**
-As implemented (literal spec): stopping the low alarm, for any reason, locks it
-out until the battery is above 32%. Example: alarm at 20%, plug in for a
-minute (22%), unplug: no alarm at 22%. Alternative: when the charger is
-unplugged and the battery is still <= 30%, alarm again immediately (the
-32% buffer would then apply only when the alarm stopped because the battery
-rose above 30%). Which do you want? Changing it is a small edit plus tests.
+Side effect of decision 5, worth knowing: plugging the charger in also clears
+a low lockout, so plugging in and unplugging at 30% rings again.
 
 ## Troubleshooting
 
@@ -324,7 +416,22 @@ rose above 30%). Which do you want? Changing it is a small edit plus tests.
 | Percentage looks wrong or never changes | `upower -i $(upower -e \| grep BAT)` shows what Ubuntu reports. If that is wrong too, it is a driver/hardware issue. |
 | `command not found: python` | Use `python3` outside the venv; `python` works inside it. |
 | `externally-managed-environment` error from pip | Activate the venv first, then `pip install`. |
+| No notification on Linux | Run `notify-send "test" "hello"`. If nothing appears, install `libnotify-bin`. Notifications cannot appear over SSH or without a desktop session. |
+| No sound on Linux | Run `paplay /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga`. If that is silent, check the volume and the output device; if it is missing, install `sound-theme-freedesktop` and `pulseaudio-utils`. |
+| You only see `[BATTERY ALARM]` text and hear a beep | The OS tools were not found or failed; see the two rows above. |
 
 ## Known limitations per OS
 
-To be completed in Phase 6, after real-device testing on each OS.
+Provisional list, completed in Phase 6 after real-device testing.
+
+- **All OSes (Phase 3):** the volume cannot be set yet (it follows the system
+  volume) until Phase 5. Do Not Disturb / Focus modes may hide the
+  notification; the sound still plays.
+- **Linux:** needs `notify-send` and `paplay` (or `canberra-gtk-play`), which
+  Ubuntu Desktop normally has. Minimal or headless installs fall back to the
+  console message and terminal bell.
+- **macOS:** the Phase 3 code is untested on a real Mac. Notifications sent via
+  `osascript` may need permission in System Settings > Notifications.
+- **Windows:** the Phase 3 code is untested on a real Windows machine. Balloon
+  notifications can be suppressed by Focus Assist, and the beep needs working
+  sound hardware.

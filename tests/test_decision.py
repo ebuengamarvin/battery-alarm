@@ -30,13 +30,17 @@ SINGLE_STEP_CASES = [
     ("low_keeps_ringing_at_30", 30, False, LOW, LOW),
     ("low_keeps_ringing_at_5", 5, False, LOW, LOW),
     # --- Low alarm stops: charger plugged in OR battery above 30 ---
-    ("low_stops_when_plugged_in", 28, True, LOW, LOW_LOCK),
+    ("low_stops_when_plugged_in_rearms_at_once", 28, True, LOW, IDLE),
+    ("low_stops_when_plugged_in_above_30", 31, True, LOW, IDLE),
+    ("low_stops_when_plugged_in_at_85_then_high_triggers", 85, True, LOW, HIGH),
     ("low_stops_when_above_30", 31, False, LOW, LOW_LOCK),
     # --- Low lockout: re-arm only ABOVE 32 ---
     ("lockout_holds_at_30", 30, False, LOW_LOCK, LOW_LOCK),
     ("lockout_holds_at_31", 31, False, LOW_LOCK, LOW_LOCK),
     ("lockout_holds_at_exactly_32", 32, False, LOW_LOCK, LOW_LOCK),
     ("lockout_clears_at_33", 33, False, LOW_LOCK, IDLE),
+    ("lockout_clears_when_charger_plugged_in_at_30", 30, True, LOW_LOCK, IDLE),
+    ("lockout_clears_when_charger_plugged_in_at_31", 31, True, LOW_LOCK, IDLE),
     ("lockout_clears_at_33_charging", 33, True, LOW_LOCK, IDLE),
     # --- High alarm: trigger edges (charging, from IDLE) ---
     ("charging_at_79_no_trigger", 79, True, IDLE, IDLE),
@@ -91,10 +95,10 @@ SEQUENCE_CASES = [
      [LOW, LOW_LOCK, LOW_LOCK, LOW_LOCK]),
     ("spec_sequence_35_30_28_plugged_31_33",
      [(35, False), (30, False), (28, False), (28, True), (31, True), (33, True)],
-     [IDLE, LOW, LOW, LOW_LOCK, LOW_LOCK, IDLE]),
+     [IDLE, LOW, LOW, IDLE, IDLE, IDLE]),
     ("rearm_then_low_triggers_again",
      [(30, False), (28, True), (33, True), (31, False), (30, False)],
-     [LOW, LOW_LOCK, IDLE, IDLE, LOW]),
+     [LOW, IDLE, IDLE, IDLE, LOW]),
     ("drain_from_100_to_alarm",
      [(100, False), (60, False), (31, False), (30, False), (29, False)],
      [IDLE, IDLE, IDLE, LOW, LOW]),
@@ -110,7 +114,19 @@ SEQUENCE_CASES = [
     ("full_cycle_drain_charge_high_drain",
      [(31, False), (30, False), (20, False), (20, True), (33, True),
       (79, True), (80, True), (80, False), (70, False)],
-     [IDLE, LOW, LOW, LOW_LOCK, IDLE, IDLE, HIGH, HIGH_LOCK, IDLE]),
+     [IDLE, LOW, LOW, IDLE, IDLE, IDLE, HIGH, HIGH_LOCK, IDLE]),
+    ("brief_charger_blip_at_low_percent_alarms_again",
+     [(15, False), (15, True), (15, False), (15, True), (15, False)],
+     [LOW, IDLE, LOW, IDLE, LOW]),
+    ("plug_in_clears_lockout_so_unplug_at_30_alarms",
+     [(30, False), (31, False), (30, False), (30, True), (30, False)],
+     [LOW, LOW_LOCK, LOW_LOCK, IDLE, LOW]),
+    ("charge_above_30_then_unplug_waits_for_30",
+     [(25, False), (25, True), (35, True), (35, False), (31, False), (30, False)],
+     [LOW, IDLE, IDLE, IDLE, IDLE, LOW]),
+    ("buffer_still_applies_when_battery_rises_by_itself",
+     [(30, False), (31, False), (32, False), (30, False), (33, False), (30, False)],
+     [LOW, LOW_LOCK, LOW_LOCK, LOW_LOCK, IDLE, LOW]),
 ]
 
 
@@ -123,12 +139,11 @@ def test_sequences(steps, expected):
     assert _run(steps) == expected
 
 
-def test_documented_behaviour_replug_at_low_percent_stays_silent():
-    """Spec rule 4 taken literally: after the low alarm is stopped by the
-    charger, unplugging again at a low % stays silent until the battery
-    has been above 32%. Pinned here so a change is a conscious decision."""
+def test_replug_at_low_percent_alarms_again_immediately():
+    """Review decision (Q5): after the charger stops the low alarm, unplugging
+    again at <= 30% alarms at once; the 32% buffer is not applied."""
     assert _run([(20, False), (20, True), (21, False), (21, False)]) == \
-        [LOW, LOW_LOCK, LOW_LOCK, LOW_LOCK]
+        [LOW, IDLE, LOW, LOW]
 
 
 def test_is_ringing_only_for_alarm_states():

@@ -9,11 +9,19 @@ State machine
     IDLE          armed, nothing ringing
     LOW_ALARM     ringing: battery <= low threshold and not charging
     HIGH_ALARM    ringing: charging and battery >= high threshold
-    LOW_LOCKOUT   low alarm stopped; stays silent until percent > REARM_ABOVE
-    HIGH_LOCKOUT  high alarm stopped; stays silent until percent < REARM_BELOW
+    LOW_LOCKOUT   low alarm stopped because the battery rose above the low
+                  threshold while still unplugged; silent until
+                  percent > REARM_ABOVE (or the charger is plugged in)
+    HIGH_LOCKOUT  high alarm stopped; silent until percent < REARM_BELOW
 
-The two LOCKOUT states are the "buffer" that prevents flapping around a
-threshold (e.g. 30% <-> 31%, or 79% <-> 80%).
+The LOCKOUT states are the "buffer" that prevents flapping around a threshold
+(e.g. 30% <-> 31%, or 79% <-> 80%).
+
+Charger rule for the low alarm (decided in Phase 2 review): plugging the
+charger in is a deliberate action, so it takes LOW_ALARM straight back to
+IDLE with no buffer. Unplugging again at <= 30% therefore alarms immediately.
+The 32% buffer applies only when the battery rises above 30% on its own while
+unplugged. Plugging the charger in also clears LOW_LOCKOUT.
 """
 from __future__ import annotations
 
@@ -86,8 +94,9 @@ def decide(
     state = current_state
 
     # 1. Buffers: a lockout ends only when the battery has moved far enough
-    #    away from the threshold that was crossed.
-    if state is AlarmState.LOW_LOCKOUT and percent > rearm_hi:
+    #    away from the threshold that was crossed. For the low alarm, plugging
+    #    in the charger also ends the lockout.
+    if state is AlarmState.LOW_LOCKOUT and (percent > rearm_hi or is_charging):
         state = AlarmState.IDLE
     elif state is AlarmState.HIGH_LOCKOUT and percent < rearm_lo:
         state = AlarmState.IDLE
@@ -96,15 +105,22 @@ def decide(
     low_condition = (not is_charging) and percent <= low
     high_condition = is_charging and percent >= high
 
-    # 3. Transitions.
+    # 3. A ringing alarm either continues or stops.
+    if state is AlarmState.LOW_ALARM:
+        if low_condition:
+            return AlarmState.LOW_ALARM
+        # Stopped. Charger plugged in -> re-arm at once (no buffer).
+        # Otherwise the battery rose above the threshold by itself -> buffer.
+        state = AlarmState.IDLE if is_charging else AlarmState.LOW_LOCKOUT
+    elif state is AlarmState.HIGH_ALARM:
+        if high_condition:
+            return AlarmState.HIGH_ALARM
+        state = AlarmState.HIGH_LOCKOUT
+
+    # 4. Armed: check for a new alarm. Locked-out states fall through unchanged.
     if state is AlarmState.IDLE:
         if low_condition:
             return AlarmState.LOW_ALARM
         if high_condition:
             return AlarmState.HIGH_ALARM
-        return AlarmState.IDLE
-    if state is AlarmState.LOW_ALARM:
-        return AlarmState.LOW_ALARM if low_condition else AlarmState.LOW_LOCKOUT
-    if state is AlarmState.HIGH_ALARM:
-        return AlarmState.HIGH_ALARM if high_condition else AlarmState.HIGH_LOCKOUT
-    return state  # still locked out
+    return state

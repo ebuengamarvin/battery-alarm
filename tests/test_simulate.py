@@ -24,7 +24,7 @@ def test_run_matches_spec_sequence():
     steps = [parse_step(t) for t in "35 30 28 28c 31c 33c".split()]
     assert run(steps) == [
         AlarmState.IDLE, AlarmState.LOW_ALARM, AlarmState.LOW_ALARM,
-        AlarmState.LOW_LOCKOUT, AlarmState.LOW_LOCKOUT, AlarmState.IDLE]
+        AlarmState.IDLE, AlarmState.IDLE, AlarmState.IDLE]
 
 
 def test_cli_prints_table(capsys):
