@@ -23,8 +23,8 @@ configurable from a config file / CLI in Phase 5). None are hardcoded in logic.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Battery reading (psutil), console output, unit tests | Built, awaiting your approval |
-| 2 | Pure decision function, low **and** high alarm, table-driven tests | Not started |
+| 1 | Battery reading (psutil), console output, unit tests | Built (manual unplug test on your laptop pending) |
+| 2 | Pure decision function, low **and** high alarm, table-driven tests | **Built, awaiting your approval** |
 | 3 | Desktop notification + repeating sound, non-blocking | Not started |
 | 4 | Main monitoring loop, Ctrl+C shutdown, file logging | Not started |
 | 5 | Snooze, configurable thresholds/volume, config validation | Not started |
@@ -32,7 +32,7 @@ configurable from a config file / CLI in Phase 5). None are hardcoded in logic.
 
 ## Project structure
 
-Current (Phase 1):
+Current (Phases 1-2):
 
     battery-alarm/
     ├── .gitignore
@@ -41,14 +41,18 @@ Current (Phase 1):
     ├── battery_alarm/
     │   ├── __init__.py
     │   ├── config.py       # all tunable constants
-    │   ├── battery.py      # battery reading layer (psutil)
-    │   └── __main__.py     # Phase 1 CLI
+    │   ├── battery.py      # Phase 1: battery reading layer (psutil)
+    │   ├── __main__.py     # Phase 1 CLI
+    │   ├── decision.py     # Phase 2: pure decision logic (state machine)
+    │   └── simulate.py     # Phase 2: feed fake readings through decide()
     └── tests/
         ├── __init__.py
-        └── test_battery.py
+        ├── test_battery.py     # Phase 1
+        ├── test_decision.py    # Phase 2
+        └── test_simulate.py    # Phase 2
 
-Planned additions: `decision.py` (Phase 2), `alarm.py` (Phase 3),
-`monitor.py` + logging (Phase 4), snooze/config loading (Phase 5).
+Planned additions: `alarm.py` (Phase 3), `monitor.py` + logging (Phase 4),
+snooze/config loading (Phase 5).
 
 ---
 
@@ -146,28 +150,98 @@ Expected: `10 passed`.
 
 ---
 
-## Phase 2: Decision logic (planned)
+## Phase 2: Decision logic (built, awaiting approval)
 
-A pure function, no sound or UI:
+A pure function with no sound, UI, clock or I/O (`battery_alarm/decision.py`):
 
     decide(percent, is_charging, current_state) -> new_state
 
-States: `OFF`, `LOW_ALARM`, `HIGH_ALARM`, plus whatever internal "armed"
-information is needed for the re-arm buffers.
+Thresholds default to `config.py` and can be overridden with keyword arguments
+(`low_threshold`, `rearm_above`, `high_threshold`, `rearm_below`), which is
+what Phase 5 will use.
 
-Rules:
+### State machine
 
-- Low alarm ON when percent <= 30 and not charging.
-- Low alarm OFF when charging or percent > 30; it then re-arms only once
-  percent > 32.
-- High alarm ON when charging and percent >= 80.
-- High alarm OFF when unplugged (or percent < 80); it then re-arms only once
-  percent < 78.
+| State | Meaning |
+|---|---|
+| `IDLE` | Armed, nothing ringing |
+| `LOW_ALARM` | Ringing: percent <= 30 and not charging |
+| `HIGH_ALARM` | Ringing: charging and percent >= 80 |
+| `LOW_LOCKOUT` | Low alarm stopped; silent until percent > 32 |
+| `HIGH_LOCKOUT` | High alarm stopped; silent until percent < 78 |
 
-Planned table-driven tests: exactly 30%, 29%, 31%, 32%, 33%; charging at 10%;
-unplugged at 100%; flapping between 30% and 31%; charging at 79/80/81%;
-unplugging during the high alarm; flapping between 79% and 80% while
-charging; plugging in during the low alarm.
+`state.is_ringing` is true only for `LOW_ALARM` and `HIGH_ALARM`; Phase 4 will
+use it to start/stop the sound.
+
+### Rules as implemented
+
+- `IDLE` -> `LOW_ALARM` when unplugged and percent <= 30.
+- `IDLE` -> `HIGH_ALARM` when charging and percent >= 80.
+- `LOW_ALARM` keeps ringing while still unplugged and <= 30. It goes to
+  `LOW_LOCKOUT` when the charger is plugged in **or** percent rises above 30.
+- `HIGH_ALARM` keeps ringing while still charging and >= 80. It goes to
+  `HIGH_LOCKOUT` when the charger is unplugged **or** percent drops below 80.
+- `LOW_LOCKOUT` returns to `IDLE` only when percent is **above** 32
+  (exactly 32 stays locked). `HIGH_LOCKOUT` returns to `IDLE` only when percent
+  is **below** 78 (exactly 78 stays locked).
+- A lockout is cleared first, then the new reading is evaluated in the same
+  call, so a lockout can clear and an alarm start in a single reading.
+- Percent outside 0-100 or NaN raises `ValueError`. Invalid thresholds (they
+  must satisfy `0 <= low < low re-arm < high re-arm < high <= 100`) raise
+  `ValueError` with a clear message.
+
+### Run the tests
+
+    pytest -v                          # everything
+    pytest tests/test_decision.py -v   # Phase 2 logic only
+
+Expected: `86 passed` in total (Phase 1: 10, Phase 2: 76). The decision tests
+are table-driven: 37 single-step edge cases (exactly 30, 29, 31, 32, 33,
+charging at 10%, unplugged at 100%, 79/80/81% while charging, lockout
+boundaries, ...) and 9 multi-step sequences (30<->31 flapping, 79<->80
+flapping, the spec sequence, a full drain/charge cycle).
+
+### Manual test (no battery needed)
+
+`simulate` feeds fake readings through `decide`. Each argument is a percent;
+add a trailing `c` when the charger is plugged in.
+
+1. Spec sequence (35 -> 30 -> 28 -> plugged in -> 31 -> 33):
+
+       python -m battery_alarm.simulate 35 30 28 28c 31c 33c
+
+   Expected states: `idle, low_alarm, low_alarm, low_lockout, low_lockout, idle`.
+   Ringing is `YES` only on steps 2 and 3.
+
+2. Low-alarm flapping (must NOT re-trigger at 30 after dropping to 31):
+
+       python -m battery_alarm.simulate 30 31 30 31 30
+
+   Expected: `low_alarm`, then `low_lockout` for the rest.
+
+3. High alarm (charge to 80, unplug, drain below 78):
+
+       python -m battery_alarm.simulate 75c 79c 80c 81c 81 77
+
+   Expected: `idle, idle, high_alarm, high_alarm, high_lockout, idle`.
+
+4. High-alarm flapping:
+
+       python -m battery_alarm.simulate 79c 80c 79c 80c
+
+   Expected: `idle, high_alarm, high_lockout, high_lockout`.
+
+5. Bad input is rejected: `python -m battery_alarm.simulate abc` prints
+   an error and exits with code 2.
+
+### Behaviour to be aware of
+
+Taken literally, rule 4 ("after the alarm stops, re-arm only above 32%")
+means: if the charger stops the low alarm at 20% and you unplug again at 21%,
+the alarm stays silent until the battery has been above 32% at some point.
+This is pinned by a test
+(`test_documented_behaviour_replug_at_low_percent_stays_silent`). See open
+question 5.
 
 ## Phase 3: Alarm output (planned)
 
@@ -221,18 +295,25 @@ charging; plugging in during the low alarm.
 | `ALARM_REPEAT_SECONDS` | 5.0 | Gap between repeated alerts | Phase 3 |
 | `SNOOZE_SECONDS` | 300.0 | Snooze length | Phase 5 |
 
-## Open questions (need your decision before Phase 2)
+## Decisions and open questions
 
-1. Is "plugged in" the right meaning of "charging"?
-2. Is treating an unknown plug state as "not charging" acceptable?
-3. **High alarm re-arm rule.** I proposed re-arming below 78% (a 2% buffer,
-   mirroring the low alarm). Catch: if you unplug at 85% and plug back in at
-   85%, it will not alarm again until the battery has dropped below 78%. The
-   alternative is to re-arm as soon as the charger is unplugged, so replugging
-   at 85% alarms again immediately. Which do you prefer?
-4. Should the 80% alarm also stop on its own if the battery drops below 80%
-   while still plugged in (heavy load), or only when unplugged? I assumed it
-   stops in both cases.
+Phase 2 was built using the defaults below (you asked me to proceed without
+answering). Tell me if any should change.
+
+| # | Question | Assumed in Phase 2 |
+|---|---|---|
+| 1 | Is "plugged in" the right meaning of "charging"? | Yes |
+| 2 | Is an unknown plug state treated as "not charging"? | Yes (never triggers the high alarm) |
+| 3 | High alarm re-arm rule | Option A: re-arm only below 78%. Replugging at 85% stays silent |
+| 4 | Does the 80% alarm stop if the battery drops below 80% while plugged in? | Yes |
+
+**Open question 5 (new): re-arm after the charger stops the low alarm.**
+As implemented (literal spec): stopping the low alarm, for any reason, locks it
+out until the battery is above 32%. Example: alarm at 20%, plug in for a
+minute (22%), unplug: no alarm at 22%. Alternative: when the charger is
+unplugged and the battery is still <= 30%, alarm again immediately (the
+32% buffer would then apply only when the alarm stopped because the battery
+rose above 30%). Which do you want? Changing it is a small edit plus tests.
 
 ## Troubleshooting
 

@@ -12,6 +12,8 @@ READ_INTERVAL_SECONDS: float = 3.0
 # --- Used in later phases ---
 LOW_THRESHOLD_PERCENT: float = 30.0   # alarm triggers at or below this
 REARM_ABOVE_PERCENT: float = 32.0     # after stopping, re-arm only above this
+HIGH_THRESHOLD_PERCENT: float = 80.0  # while charging, high-battery alarm at/above this
+HIGH_REARM_BELOW_PERCENT: float = 78.0  # after stopping, re-arm only below this
 CHECK_INTERVAL_SECONDS: float = 30.0  # main loop poll interval (Phase 4)
 ALARM_REPEAT_SECONDS: float = 5.0     # gap between repeated alerts (Phase 3)
 SNOOZE_SECONDS: float = 300.0         # 5 minutes (Phase 5)
