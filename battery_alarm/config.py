@@ -19,3 +19,12 @@ ALARM_REPEAT_SECONDS: float = 5.0     # gap between repeated sounds (Phase 3)
 NOTIFICATION_REPEAT_SECONDS: float = 60.0  # re-send the desktop notification (Phase 3)
 COMMAND_TIMEOUT_SECONDS: float = 10.0  # max time for an OS sound/notify command (Phase 3)
 SNOOZE_SECONDS: float = 300.0         # 5 minutes (Phase 5)
+
+# --- Phase 4 ---
+# Default log file. "~" is expanded, so it works regardless of the current directory.
+LOG_FILE: str = "~/.battery_alarm/battery_alarm.log"
+LOG_MAX_BYTES: int = 1_000_000        # rotate the log file at this size
+LOG_BACKUP_COUNT: int = 3             # keep this many rotated files
+# The wait between battery checks is done in slices this long so Ctrl+C is
+# handled promptly (on Windows a long single wait cannot be interrupted).
+SHUTDOWN_POLL_SECONDS: float = 0.5

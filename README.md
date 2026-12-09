@@ -25,14 +25,14 @@ configurable from a config file / CLI in Phase 5). None are hardcoded in logic.
 |---|---|---|
 | 1 | Battery reading (psutil), console output, unit tests | Built (manual unplug test on your laptop pending) |
 | 2 | Pure decision function, low **and** high alarm, table-driven tests | **Approved** (with the charger re-arm change applied) |
-| 3 | Desktop notification + repeating sound, non-blocking | **Built, awaiting your approval** |
-| 4 | Main monitoring loop, Ctrl+C shutdown, file logging | Not started |
+| 3 | Desktop notification + repeating sound, non-blocking | **Approved** |
+| 4 | Main monitoring loop, Ctrl+C shutdown, file logging | **Built, awaiting your approval** |
 | 5 | Snooze, configurable thresholds/volume, config validation | Not started |
 | 6 | Background running, startup setup per OS, packaging | Not started |
 
 ## Project structure
 
-Current (Phases 1-3):
+Current (Phases 1-4):
 
     battery-alarm/
     ├── .gitignore
@@ -47,7 +47,8 @@ Current (Phases 1-3):
     │   ├── simulate.py     # Phase 2: feed fake readings through decide()
     │   ├── alarm.py        # Phase 3: notification + repeating sound
     │   ├── controller.py   # Phase 3: turns state changes into start/stop
-    │   └── trigger.py      # Phase 3: ring the real alarm for a fake value
+    │   ├── trigger.py      # Phase 3: ring the real alarm for a fake value
+    │   └── monitor.py      # Phase 4: main loop, logging, shutdown (the real program)
     └── tests/
         ├── __init__.py
         ├── test_battery.py     # Phase 1
@@ -55,10 +56,10 @@ Current (Phases 1-3):
         ├── test_simulate.py    # Phase 2
         ├── test_alarm.py       # Phase 3
         ├── test_controller.py  # Phase 3
-        └── test_trigger.py     # Phase 3
+        ├── test_trigger.py     # Phase 3
+        └── test_monitor.py     # Phase 4
 
-Planned additions: `monitor.py` + logging (Phase 4), snooze/config loading
-(Phase 5).
+Planned additions: snooze and config loading (Phase 5).
 
 ---
 
@@ -249,7 +250,7 @@ add a trailing `c` when the charger is plugged in.
 6. Bad input: `python -m battery_alarm.simulate abc` prints an error and exits
    with code 2.
 
-## Phase 3: Alarm output (built, awaiting approval)
+## Phase 3: Alarm output (approved)
 
 Desktop notification plus a repeating sound, using only OS built-ins and the
 standard library. The alarm runs in a background thread, so the main loop is
@@ -299,7 +300,7 @@ If one is missing (these are OS packages, not Python dependencies):
 ### Run the tests
 
     pytest tests/test_alarm.py tests/test_controller.py tests/test_trigger.py -v
-    pytest -v        # everything: 160 tests
+    pytest -v        # everything
 
 The tests cover:
 
@@ -350,15 +351,134 @@ Turn your volume up, then from the project root with the venv active:
    Expected: a `[BATTERY ALARM] Battery low: ...` line and a terminal beep
    instead of a desktop notification and sound.
 
-## Phase 4: Main monitoring loop (planned)
+## Phase 4: Main monitoring loop (built, awaiting approval)
 
-- Checks the battery every `CHECK_INTERVAL_SECONDS` (default 30), applies the
-  decision logic, starts/stops the alarm.
-- Ctrl+C shuts down gracefully and stops any running alarm.
-- Timestamped log file: alarm started, alarm stopped, and the reason.
-- Integration test with a simulated sequence, e.g.
-  `35 -> 30 -> 28 -> plugged in -> 31 -> 33`, plus a charging sequence such as
-  `75 -> 79 -> 80 -> 81 -> unplugged`.
+This is the real program: it combines battery reading (Phase 1), the decision
+logic (Phase 2) and the alarm (Phase 3).
+
+    python -m battery_alarm.monitor                    # check every 30 s
+    python -m battery_alarm.monitor --interval 10      # custom interval
+    python -m battery_alarm.monitor --verbose          # also log every reading
+    python -m battery_alarm.monitor --log-file ./b.log # custom log file
+
+Stop it with **Ctrl+C** (or `kill <pid>`, which sends SIGTERM). The Phase 1
+reader (`python -m battery_alarm`) is unchanged and still available.
+
+### How it works
+
+- `Monitor` (in `monitor.py`) checks immediately on start, then every
+  `CHECK_INTERVAL_SECONDS` (default 30, or `--interval`).
+- Each check: read the battery -> `decide()` -> `sync_alarm()` starts or stops
+  the alarm only when the state changes (no repeated start calls per tick).
+- **Ctrl+C / SIGTERM:** the loop ends, any ringing alarm is stopped, and
+  `alarm STOPPED: ... (monitor shutting down)` and `monitor stopped` are
+  logged. The wait between checks is sliced into 0.5 s pieces so Ctrl+C is
+  prompt even on Windows.
+- **No battery (desktop/VM):** prints a clear message, exit code 1, and creates
+  no log file.
+- **A failed or invalid reading** (battery briefly unreadable, percent outside
+  0-100) is logged once and ignored; the previous state, including a ringing
+  alarm, is kept. A "battery readings recovered" line is logged when reads work
+  again.
+- **A failing alarm** (e.g. no sound device) is logged and does not stop the
+  monitor.
+- **A log file problem** (unwritable path) prints a warning and the monitor
+  carries on with console logging.
+
+### Log file
+
+Default location: `~/.battery_alarm/battery_alarm.log` (created automatically,
+works from any directory). It rotates at about 1 MB and keeps 3 old files
+(`LOG_MAX_BYTES`, `LOG_BACKUP_COUNT`). The same lines also go to the console.
+
+    2026-12-09 14:03:10 INFO    monitor started: checking every 30s (low alarm at or below 30%, high alarm at or above 80% while charging)
+    2026-12-09 14:03:40 INFO    alarm STARTED: low (battery at 30%, at or below 30% and not charging)
+    2026-12-09 14:04:40 INFO    alarm STOPPED: low (charger plugged in; battery at 28%)
+    2026-12-09 14:20:11 INFO    alarm STARTED: high (battery at 80%, at or above 80% and charging)
+    2026-12-09 14:25:02 INFO    alarm STOPPED: high (charger unplugged; battery at 83%)
+    2026-12-09 14:30:00 INFO    monitor stopped
+
+Reasons logged for a stop: `charger plugged in`, `battery rose above 30%`,
+`charger unplugged`, `battery dropped below 80%`, `monitor shutting down`.
+
+### Run the tests
+
+    pytest tests/test_monitor.py -v
+    pytest -v        # everything: 197 tests
+
+`test_monitor.py` has 37 tests, including:
+
+- **Exact behaviour at each step** of `35 -> 30 -> 28 -> plugged in -> 31 -> 33`:
+  state and cumulative alarm calls checked after every step (nothing, start
+  low, no change, stop, nothing, nothing).
+- More sequences: 30/31 flapping, a charger blip at 20%, the 32% buffer when the
+  battery rises by itself, the 80% alarm (charge then unplug, 79/80 flapping),
+  a jump from the low alarm to the high alarm, and a normal range that never
+  rings.
+- The real `RepeatingAlarm` (with fake sound functions) sounds only while the
+  state is ringing and is silent after the charger is plugged in.
+- Log content: one START and one STOP line (not one per tick), the reason text,
+  timestamps in the file, an unwritable log path.
+- Failure handling: unreadable battery, invalid percent, an alarm that raises.
+- Shutdown: Ctrl+C while ringing, `request_stop()` from another thread, and a
+  **real subprocess** that is sent SIGINT and SIGTERM (Linux/macOS only) and
+  must exit with code 0 after stopping the alarm.
+
+### Manual test
+
+Run from the project root with the venv active. Turn the volume up.
+
+1. **Spec sequence with the real alarm** (no battery drain needed). `--simulate`
+   replaces the battery with fake readings; a trailing `c` means charging:
+
+       python -m battery_alarm.monitor --simulate 35 30 28 28c 31c 33c --interval 3 --log-file /tmp/ba.log
+
+   Expected over about 15 seconds: nothing at 35; `alarm STARTED: low` at 30
+   with a notification and a repeating sound; the alarm keeps ringing at 28;
+   `alarm STOPPED: low (charger plugged in; battery at 28%)` and the sound
+   stops; nothing at 31 and 33; then `monitor stopped`. Check the file:
+
+       cat /tmp/ba.log
+
+2. **Ctrl+C while ringing:**
+
+       python -m battery_alarm.monitor --simulate 20 20 20 20 20 20 --interval 5 --log-file /tmp/ba.log
+
+   Wait for the sound, then press Ctrl+C. The sound stops at once, no traceback,
+   and the log ends with `alarm STOPPED: low (monitor shutting down)` and
+   `monitor stopped`.
+
+3. **High alarm:**
+
+       python -m battery_alarm.monitor --simulate 75c 79c 80c 81c 81 77 --interval 3 --log-file /tmp/ba.log
+
+   Expected: `alarm STARTED: high` at 80, still ringing at 81, then
+   `alarm STOPPED: high (charger unplugged; battery at 81%)`.
+
+4. **SIGTERM (what systemd will send in Phase 6):**
+
+       python -m battery_alarm.monitor --simulate 20 20 20 20 20 20 --interval 5 --log-file /tmp/ba.log &
+       sleep 7; kill -TERM $!
+
+   Expected: the alarm stops and the log shows `stop requested` and
+   `monitor stopped`.
+
+5. **Real battery, readings only** (no alarm unless your battery really is at
+   or below 30% unplugged, or at or above 80% on the charger):
+
+       python -m battery_alarm.monitor --interval 5 --verbose
+
+   Expected: a `battery N%, charging=...` line every 5 seconds. Unplug and plug
+   the charger and watch `charging` change. Stop with Ctrl+C. The log is at
+   `~/.battery_alarm/battery_alarm.log` by default.
+
+6. **No battery (desktop/VM):** `python -m battery_alarm.monitor` prints
+   "No battery detected on this machine. This tool needs a laptop with a
+   battery." and exits with code 1.
+
+A real drain-and-charge test is part of the Phase 6 final tests, because the
+thresholds only become configurable in Phase 5 (so a real test now would mean
+waiting for the battery to drain to 30%).
 
 ## Phase 5: User controls (planned)
 
@@ -388,7 +508,11 @@ Turn your volume up, then from the project root with the venv active:
 | `REARM_ABOVE_PERCENT` | 32.0 | Low alarm re-arms only above this | Phase 2 |
 | `HIGH_THRESHOLD_PERCENT` | 80.0 | High alarm at or above this while charging | Phase 2 |
 | `HIGH_REARM_BELOW_PERCENT` | 78.0 | High alarm re-arms only below this | Phase 2 |
-| `CHECK_INTERVAL_SECONDS` | 30.0 | Main loop poll interval | Phase 4 |
+| `CHECK_INTERVAL_SECONDS` | 30.0 | Main loop poll interval (`--interval`) | Phase 4 |
+| `LOG_FILE` | `~/.battery_alarm/battery_alarm.log` | Default log file (`--log-file`) | Phase 4 |
+| `LOG_MAX_BYTES` | 1000000 | Rotate the log file at this size | Phase 4 |
+| `LOG_BACKUP_COUNT` | 3 | Rotated log files to keep | Phase 4 |
+| `SHUTDOWN_POLL_SECONDS` | 0.5 | Wait slice so Ctrl+C is handled promptly | Phase 4 |
 | `ALARM_REPEAT_SECONDS` | 5.0 | Gap between repeated sounds | Phase 3 |
 | `NOTIFICATION_REPEAT_SECONDS` | 60.0 | Gap between repeated desktop notifications | Phase 3 |
 | `COMMAND_TIMEOUT_SECONDS` | 10.0 | Max time for one OS sound/notify command | Phase 3 |
@@ -398,8 +522,8 @@ Turn your volume up, then from the project root with the venv active:
 
 | # | Question | Decision |
 |---|---|---|
-| 1 | Is "plugged in" the right meaning of "charging"? | Yes (assumed, not yet confirmed) |
-| 2 | Is an unknown plug state treated as "not charging"? | Yes (assumed, not yet confirmed); it never triggers the high alarm |
+| 1 | Is "plugged in" the right meaning of "charging"? | **Confirmed by you:** yes |
+| 2 | Is an unknown plug state treated as "not charging"? | **Confirmed by you:** yes; it never triggers the high alarm |
 | 3 | High alarm re-arm rule | Re-arm only below 78%. Replugging at 85% stays silent |
 | 4 | Does the 80% alarm stop if the battery drops below 80% while plugged in? | Yes |
 | 5 | Re-arm after the charger stops the low alarm | **Decided by you:** alarm again as soon as you unplug at <= 30%. The 32% buffer applies only when the battery rose above 30% on its own while unplugged |
@@ -418,6 +542,8 @@ a low lockout, so plugging in and unplugging at 30% rings again.
 | `externally-managed-environment` error from pip | Activate the venv first, then `pip install`. |
 | No notification on Linux | Run `notify-send "test" "hello"`. If nothing appears, install `libnotify-bin`. Notifications cannot appear over SSH or without a desktop session. |
 | No sound on Linux | Run `paplay /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga`. If that is silent, check the volume and the output device; if it is missing, install `sound-theme-freedesktop` and `pulseaudio-utils`. |
+| `pytest: command not found` | The venv is not active. Run `source .venv/bin/activate` from the project folder. |
+| Nothing in the log file | Check the path printed on the `logging to ...` line. Default: `~/.battery_alarm/battery_alarm.log`. |
 | You only see `[BATTERY ALARM]` text and hear a beep | The OS tools were not found or failed; see the two rows above. |
 
 ## Known limitations per OS
@@ -427,6 +553,9 @@ Provisional list, completed in Phase 6 after real-device testing.
 - **All OSes (Phase 3):** the volume cannot be set yet (it follows the system
   volume) until Phase 5. Do Not Disturb / Focus modes may hide the
   notification; the sound still plays.
+- **All OSes (Phase 4):** the monitor is a foreground program for now; keeping
+  it running in the background and at startup is Phase 6. While the laptop is
+  asleep no checks run; the first check after wake-up is verified in Phase 6.
 - **Linux:** needs `notify-send` and `paplay` (or `canberra-gtk-play`), which
   Ubuntu Desktop normally has. Minimal or headless installs fall back to the
   console message and terminal bell.
