@@ -28,3 +28,9 @@ LOG_BACKUP_COUNT: int = 3             # keep this many rotated files
 # The wait between battery checks is done in slices this long so Ctrl+C is
 # handled promptly (on Windows a long single wait cannot be interrupted).
 SHUTDOWN_POLL_SECONDS: float = 0.5
+
+# --- Phase 5 ---
+VOLUME_PERCENT: float = 100.0         # 0 = silent (notification only), 100 = full
+MAX_SNOOZE_SECONDS: float = 86400.0   # sanity limit: 24 hours
+CONFIG_FILE: str = "~/.battery_alarm/config.ini"     # optional settings file
+CONTROL_FILE: str = "~/.battery_alarm/control.json"  # snooze requests from `battery_alarm.snooze`

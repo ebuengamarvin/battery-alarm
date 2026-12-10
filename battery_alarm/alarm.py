@@ -55,15 +55,21 @@ class Alarm(Protocol):
 # --------------------------------------------------------------------------
 # Text
 # --------------------------------------------------------------------------
-def alarm_text(kind: AlarmKind) -> tuple[str, str]:
-    """Return (title, message) for a notification. Thresholds come from config."""
+def alarm_text(kind: AlarmKind, low: float | None = None,
+               high: float | None = None) -> tuple[str, str]:
+    """Return (title, message) for a notification.
+
+    `low` / `high` are the configured thresholds (default: config.py).
+    """
+    low = config.LOW_THRESHOLD_PERCENT if low is None else low
+    high = config.HIGH_THRESHOLD_PERCENT if high is None else high
     if kind is AlarmKind.LOW:
         return ("Battery low",
-                f"Battery is at or below {config.LOW_THRESHOLD_PERCENT:g}% and "
-                f"not charging. Plug in the charger.")
+                f"Battery is at or below {low:g}% and not charging. "
+                f"Plug in the charger.")
     return ("Battery high",
-            f"Battery has reached {config.HIGH_THRESHOLD_PERCENT:g}% while "
-            f"charging. Unplug the charger.")
+            f"Battery has reached {high:g}% while charging. "
+            f"Unplug the charger.")
 
 
 # --------------------------------------------------------------------------
@@ -129,17 +135,21 @@ def build_notify_command(system: str, kind: AlarmKind, title: str, message: str,
 
 def build_sound_command(system: str, kind: AlarmKind,
                         which: Callable[[str], str | None] = shutil.which,
-                        exists: Callable[[str], bool] = os.path.exists
-                        ) -> list[str] | None:
+                        exists: Callable[[str], bool] = os.path.exists,
+                        volume: float = 100.0) -> list[str] | None:
     """Command that plays one alert sound, or None if unavailable.
 
-    Windows returns None here because it plays in-process with winsound.
+    `volume` is 0-100 (percent). It is applied for paplay (Linux) and afplay
+    (macOS). canberra-gtk-play and Windows beeps have no volume option here.
+    Windows returns None because it plays in-process with winsound.
     """
+    fraction = max(0.0, min(100.0, volume)) / 100.0
     if system == "Linux":
         event_id, path = _LINUX_SOUNDS[kind]
         paplay = which("paplay")
         if paplay and exists(path):
-            return [paplay, path]
+            # paplay takes a linear volume: 0 = silent, 65536 = 100%
+            return [paplay, f"--volume={round(fraction * 65536)}", path]
         canberra = which("canberra-gtk-play")
         if canberra:
             return [canberra, "-i", event_id]
@@ -148,7 +158,7 @@ def build_sound_command(system: str, kind: AlarmKind,
         path = _MAC_SOUNDS[kind]
         afplay = which("afplay")
         if afplay and exists(path):
-            return [afplay, path]
+            return [afplay, "-v", f"{fraction:g}", path]
         return None
     return None
 
@@ -207,14 +217,20 @@ def _terminal_bell() -> None:
     sys.stdout.flush()
 
 
-def play_sound(kind: AlarmKind, system: str | None = None) -> None:
-    """Play one alert sound (blocks until it finishes). Falls back to a bell."""
+def play_sound(kind: AlarmKind, system: str | None = None,
+               volume: float = 100.0) -> None:
+    """Play one alert sound (blocks until it finishes). Falls back to a bell.
+
+    volume 0 mutes the sound completely (the notification is still shown).
+    """
+    if volume <= 0:
+        return
     system = system or platform.system()
     if system == "Windows":
         if _play_windows(kind):
             return
     else:
-        cmd = build_sound_command(system, kind)
+        cmd = build_sound_command(system, kind, volume=volume)
         if cmd and _run(cmd):
             return
     _terminal_bell()
@@ -229,14 +245,16 @@ def _notify_worker(cmd: list[str] | None, title: str, message: str) -> None:
         _console_notice(title, message)
 
 
-def send_notification(kind: AlarmKind, system: str | None = None) -> None:
+def send_notification(kind: AlarmKind, system: str | None = None,
+                      low: float | None = None,
+                      high: float | None = None) -> None:
     """Show a desktop notification without blocking.
 
     The OS command runs in its own short-lived thread (the Windows balloon
     helper stays alive for ~10 s and must not delay the sound loop).
     """
     system = system or platform.system()
-    title, message = alarm_text(kind)
+    title, message = alarm_text(kind, low, high)
     cmd = build_notify_command(system, kind, title, message)
     threading.Thread(target=_notify_worker, args=(cmd, title, message),
                      daemon=True).start()

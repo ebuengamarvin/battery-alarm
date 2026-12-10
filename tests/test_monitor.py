@@ -358,11 +358,14 @@ def test_main_rejects_bad_interval(bad):
                          ids=["ctrl_c", "sigterm"])
 def test_real_signal_stops_monitor_and_alarm_cleanly(tmp_path, sig):
     log = tmp_path / "m.log"
+    ini = tmp_path / "c.ini"
+    ini.write_text("[battery_alarm]\n", encoding="utf-8")   # ignore the user's real config
     # Empty PATH: no notify-send/paplay is found, so the test never makes noise.
     proc = subprocess.Popen(
         [sys.executable, "-m", "battery_alarm.monitor", "--simulate",
          "20", "20", "20", "20", "20", "20", "--interval", "5",
-         "--log-file", str(log)],
+         "--log-file", str(log), "--config", str(ini),
+         "--control-file", str(tmp_path / "control.json")],
         cwd=PROJECT_ROOT, env={"PATH": "/nonexistent"},
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:

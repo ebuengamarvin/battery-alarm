@@ -81,7 +81,8 @@ def test_notify_unknown_os_returns_none():
 def test_sound_linux_prefers_paplay_when_file_exists():
     cmd = build_sound_command("Linux", LOW, which=only("paplay", "canberra-gtk-play"),
                               exists=lambda p: True)
-    assert cmd[0] == "/usr/bin/paplay" and cmd[1].endswith(".oga")
+    assert cmd[0] == "/usr/bin/paplay" and cmd[-1].endswith(".oga")
+    assert "--volume=65536" in cmd            # default volume = 100%
 
 
 def test_sound_linux_low_and_high_differ():
@@ -101,7 +102,7 @@ def test_sound_linux_nothing_available():
 
 def test_sound_macos_afplay():
     cmd = build_sound_command("Darwin", LOW, which=only("afplay"), exists=lambda p: True)
-    assert cmd == ["/usr/bin/afplay", "/System/Library/Sounds/Sosumi.aiff"]
+    assert cmd == ["/usr/bin/afplay", "-v", "1", "/System/Library/Sounds/Sosumi.aiff"]
     high = build_sound_command("Darwin", HIGH, which=only("afplay"), exists=lambda p: True)
     assert high != cmd
 
@@ -314,3 +315,56 @@ def test_defaults_come_from_config():
     alarm = RepeatingAlarm(lambda k: None, lambda k: None)
     assert alarm._repeat == config.ALARM_REPEAT_SECONDS
     assert alarm._notify_repeat == config.NOTIFICATION_REPEAT_SECONDS
+
+
+# ------------------------------------------------- Phase 5: thresholds, volume
+def test_alarm_text_uses_given_thresholds():
+    assert "20%" in alarm_text(LOW, low=20, high=90)[1]
+    assert "90%" in alarm_text(HIGH, low=20, high=90)[1]
+    assert "12.5%" in alarm_text(LOW, low=12.5)[1]
+
+
+def test_send_notification_passes_thresholds(monkeypatch):
+    seen = []
+    monkeypatch.setattr(alarm_mod, "build_notify_command",
+                        lambda system, kind, title, message, **k: seen.append(message))
+    send_notification(LOW, system="Linux", low=15, high=95)
+    assert wait_for(lambda: seen and "15%" in seen[0])
+
+
+@pytest.mark.parametrize("volume,expected", [
+    (100, "--volume=65536"), (50, "--volume=32768"), (25, "--volume=16384"),
+    (0, "--volume=0"), (150, "--volume=65536"), (-5, "--volume=0"),
+])
+def test_linux_volume_argument(volume, expected):
+    cmd = build_sound_command("Linux", LOW, which=only("paplay"),
+                              exists=lambda p: True, volume=volume)
+    assert expected in cmd
+
+
+@pytest.mark.parametrize("volume,expected", [(100, "1"), (50, "0.5"), (30, "0.3"), (0, "0")])
+def test_macos_volume_argument(volume, expected):
+    cmd = build_sound_command("Darwin", LOW, which=only("afplay"),
+                              exists=lambda p: True, volume=volume)
+    assert cmd[1:3] == ["-v", expected]
+
+
+def test_play_sound_passes_volume_to_command_builder(monkeypatch):
+    seen = {}
+    def fake_builder(system, kind, **kwargs):
+        seen.update(kwargs)
+        return ["snd"]
+    monkeypatch.setattr(alarm_mod, "build_sound_command", fake_builder)
+    monkeypatch.setattr(alarm_mod, "_run", lambda cmd, timeout=None: True)
+    play_sound(LOW, system="Linux", volume=40)
+    assert seen["volume"] == 40
+
+
+def test_volume_zero_is_completely_silent(monkeypatch, capsys):
+    ran = []
+    monkeypatch.setattr(alarm_mod, "build_sound_command", lambda *a, **k: ["snd"])
+    monkeypatch.setattr(alarm_mod, "_run", lambda cmd, timeout=None: ran.append(cmd) or True)
+    play_sound(LOW, system="Linux", volume=0)
+    play_sound(LOW, system="Windows", volume=0)
+    assert ran == []
+    assert "\a" not in capsys.readouterr().out      # not even the bell
