@@ -1,83 +1,49 @@
 # Battery Alarm
 
-A cross-platform (Windows, macOS, Linux) laptop battery alarm tool built with
-Python 3.10+ and `psutil`. It is built in phases; each phase is tested and
-approved before the next one starts.
+A cross-platform (Windows, macOS, Linux) laptop battery alarm built with
+Python 3.10+ and `psutil`. It watches the battery and raises a desktop
+notification plus a repeating sound when the battery is low, or when it has
+charged high enough that you should unplug. Everything runs on the standard
+library plus `psutil`.
+
+**Contents:** [What it does](#what-it-does) · [Quick start](#quick-start) ·
+[Usage](#usage) · [Configuration](#configuration) · [Snooze](#snooze) ·
+[Background and startup](#running-in-the-background-and-at-startup) ·
+[Executable](#standalone-executable-optional) · [Tests](#tests) ·
+[Final tests on a real laptop](#final-tests-on-a-real-laptop) ·
+[Troubleshooting](#troubleshooting) · [Known limitations](#known-limitations-per-os) ·
+[Project structure](#project-structure) · [Decisions](#decisions) ·
+[Build log](#build-log-by-phase)
+
+---
 
 ## What it does
 
 | Alarm | Triggers when | Keeps repeating while | Stops when | Re-arms when |
 |---|---|---|---|---|
-| **Low battery** | battery <= 30% **and** not charging | still <= 30% and not charging | charger plugged in **or** battery > 30% | Charger stop: at once (unplug at <= 30% rings again). Battery rose above 30% on its own: only above 32% |
-| **High battery** (new) | charging **and** battery >= 80% | still charging | charger unplugged (or battery drops below 80%) | battery < 78% |
+| **Low battery** | battery <= 30% **and** not charging | still <= 30% and not charging | charger plugged in **or** battery > 30% | Charger stop: at once (unplugging at <= 30% rings again). Battery rose above 30% on its own: only above 32% |
+| **High battery** | charging **and** battery >= 80% | still charging | charger unplugged (or battery drops below 80%) | battery < 78% |
 
-The two alarms use different messages and sounds so you can tell them apart.
-Only one alarm can be active at a time (they are mutually exclusive: one needs
-the charger unplugged, the other plugged in).
+The two alarms use different messages and sounds. Only one can be active at a
+time (one needs the charger unplugged, the other plugged in).
 
-**Snooze:** while an alarm rings you can silence it for a while (default 5
-minutes). If the problem is still there when the snooze ends, the alarm
-resumes; if the charger was plugged in (or unplugged, for the 80% alarm) in the
-meantime, the snooze is cancelled. See Phase 5.
-
-All thresholds, the buffers, the check interval, the repeat interval, the
-snooze length and the volume have defaults in `battery_alarm/config.py` and can
-be changed with a config file or command-line options (Phase 5). None are
-hardcoded in logic.
-
-## Phase status
-
-| Phase | Scope | Status |
-|---|---|---|
-| 1 | Battery reading (psutil), console output, unit tests | Built (manual unplug test on your laptop pending) |
-| 2 | Pure decision function, low **and** high alarm, table-driven tests | **Approved** (with the charger re-arm change applied) |
-| 3 | Desktop notification + repeating sound, non-blocking | **Approved** |
-| 4 | Main monitoring loop, Ctrl+C shutdown, file logging | **Approved** |
-| 5 | Snooze, configurable thresholds/volume, config validation | **Built, awaiting your approval** |
-| 6 | Background running, startup setup per OS, packaging | Not started |
-
-## Project structure
-
-Current (Phases 1-5):
-
-    battery-alarm/
-    ├── .gitignore
-    ├── requirements.txt
-    ├── README.md
-    ├── config.example.ini  # Phase 5: copy to ~/.battery_alarm/config.ini
-    ├── battery_alarm/
-    │   ├── __init__.py
-    │   ├── config.py       # all tunable constants
-    │   ├── battery.py      # Phase 1: battery reading layer (psutil)
-    │   ├── __main__.py     # Phase 1 CLI
-    │   ├── decision.py     # Phase 2: pure decision logic (state machine)
-    │   ├── simulate.py     # Phase 2: feed fake readings through decide()
-    │   ├── alarm.py        # Phase 3: notification + repeating sound
-    │   ├── controller.py   # Phase 3: turns state changes into start/stop
-    │   ├── trigger.py      # Phase 3: ring the real alarm for a fake value
-    │   ├── monitor.py      # Phase 4/5: main loop, logging, shutdown, snooze (the real program)
-    │   ├── settings.py     # Phase 5: settings = defaults < config file < command line, validated
-    │   ├── control.py      # Phase 5: snooze requests (keyboard + request file)
-    │   └── snooze.py       # Phase 5: `python -m battery_alarm.snooze` command
-    └── tests/
-        ├── __init__.py
-        ├── test_battery.py     # Phase 1
-        ├── test_decision.py    # Phase 2
-        ├── test_simulate.py    # Phase 2
-        ├── test_alarm.py       # Phase 3
-        ├── test_controller.py  # Phase 3
-        ├── test_trigger.py     # Phase 3
-        ├── test_monitor.py     # Phase 4
-        ├── conftest.py         # keeps tests away from your real ~/.battery_alarm
-        ├── test_snooze.py      # Phase 5
-        ├── test_control.py     # Phase 5
-        └── test_settings.py    # Phase 5
-
-Phase 6 adds no new modules; it adds startup/packaging instructions.
+- **Snooze** silences a ringing alarm for a while (default 5 minutes) and
+  resumes it if the problem persists.
+- **Sleep-aware:** after the laptop wakes up, the battery is checked straight
+  away instead of waiting for the next interval.
+- **One instance:** a second monitor refuses to start (it would double every
+  alarm).
+- **Configurable:** thresholds, volume, intervals and snooze length come from a
+  config file or command-line options, and invalid values are rejected with a
+  clear message.
+- **Logged:** every alarm start/stop is written to a timestamped log with the
+  reason.
 
 ---
 
-## Setup (Ubuntu / Debian, step by step)
+## Quick start
+
+### Ubuntu / Debian, step by step
 
 Open a terminal (Ctrl+Alt+T).
 
@@ -90,50 +56,651 @@ Open a terminal (Ctrl+Alt+T).
     sudo apt update
     sudo apt install -y python3-venv python3-pip unzip
 
-**3. Unzip the project** (zip assumed to be in Downloads)
+**3. Unzip the project**
 
     cd ~/Downloads
     unzip battery-alarm.zip
     cd battery-alarm
 
-**4. Confirm the files are there**
-
-    ls -a
-
-You should see `README.md`, `requirements.txt`, `.gitignore`,
-`battery_alarm/` and `tests/`.
-
-**5. Create and activate a virtual environment**
+**4. Create and activate a virtual environment**
 
     python3 -m venv .venv
     source .venv/bin/activate
 
-Re-run `source .venv/bin/activate` in every new terminal.
+Run `source .venv/bin/activate` again in every new terminal (from the project
+folder). Your prompt starts with `(.venv)` when it is active.
 
-**6. Install dependencies**
+**5. Install dependencies**
 
     pip install -r requirements.txt
 
-**7. Run the automated tests**
+**6. Run the tests**
 
     pytest -v
 
-### Setup on Windows / macOS
+Expected: `488 passed` (about 7 seconds). The tests never make a sound and never
+touch your real `~/.battery_alarm` folder.
+
+**7. Try it without draining the battery** (turn the volume up)
+
+    python -m battery_alarm.monitor --simulate 35 30 28 28c 31c 33c --interval 3
+
+You should see the low alarm start at 30, ring through 28, and stop when the
+charger is plugged in (`28c` = 28% and charging).
+
+**8. Run it for real**
+
+    python -m battery_alarm.monitor
+
+Stop it with Ctrl+C. To keep it running in the background and start it at every
+login, see [Running in the background](#running-in-the-background-and-at-startup).
+
+### Windows / macOS
 
     python -m venv .venv
     # Windows:      .venv\Scripts\activate
     # macOS/Linux:  source .venv/bin/activate
     pip install -r requirements.txt
     pytest -v
+    python -m battery_alarm.monitor
 
 ---
 
-## Phase 1: Battery reading
+## Usage
+
+Three equivalent ways to run any command:
+
+| Style | Example |
+|---|---|
+| module | `python -m battery_alarm.monitor --interval 20` |
+| entry script (works from any folder, used by services) | `python /path/to/run_battery_alarm.py monitor --interval 20` |
+| packaged executable (optional) | `battery-alarm monitor --interval 20` |
+
+The entry script and the executable take the command as the first word
+(`monitor` is the default if you give none):
+
+| Command | What it does | Module form |
+|---|---|---|
+| `monitor` | **The real program.** Watches the battery, rings the alarm | `python -m battery_alarm.monitor` |
+| `snooze` | Snooze or un-snooze a running monitor | `python -m battery_alarm.snooze` |
+| `read` | Print battery percent and charging state (Phase 1 reader) | `python -m battery_alarm` |
+| `simulate` | Run fake readings through the decision logic (no sound) | `python -m battery_alarm.simulate 35 30 28c` |
+| `trigger` | Ring the real alarm for a fake value | `python -m battery_alarm.trigger --percent 20` |
+| `service` | Show/install the start-at-login file for this OS | `python -m battery_alarm.service show` |
+| `build` | Build a standalone executable (needs PyInstaller) | `python -m battery_alarm.build_executable` |
+
+Note that `python -m battery_alarm` (no `.monitor`) is the Phase 1 reader, as it
+has been since Phase 1.
+
+### Monitor options
+
+    python -m battery_alarm.monitor [options]
+
+| Option | Meaning |
+|---|---|
+| `--interval SECONDS` | seconds between checks (default 30) |
+| `--low N`, `--rearm-above N`, `--high N`, `--rearm-below N` | thresholds, in percent |
+| `--repeat SECONDS` | seconds between repeated sounds (default 5) |
+| `--snooze-minutes N` | default snooze length (default 5) |
+| `--volume N` | 0-100, 0 = silent (default 100) |
+| `--config FILE` | settings file (INI) |
+| `--log-file PATH` | log file (default `~/.battery_alarm/battery_alarm.log`) |
+| `--verbose` | also log every reading |
+| `--quiet` | no console output, log file only |
+| `--simulate STEP...` | fake readings instead of the battery, e.g. `35 30 28 28c` |
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | stopped normally (Ctrl+C or a stop signal) |
+| 1 | no battery found (a desktop or VM), or the snooze command found no running monitor |
+| 2 | bad command-line arguments or invalid configuration |
+| 3 | a monitor is already running |
+
+### Log file
+
+Default: `~/.battery_alarm/battery_alarm.log` (rotates at about 1 MB, keeps 3
+old files). The same lines also go to the console unless `--quiet`.
+
+    2026-12-09 14:03:10 INFO    monitor started: checking every 30s (low alarm at or below 30%, ...)
+    2026-12-09 14:03:40 INFO    alarm STARTED: low (battery at 30%, at or below 30% and not charging)
+    2026-12-09 14:04:40 INFO    alarm STOPPED: low (charger plugged in; battery at 28%)
+    2026-12-09 14:20:11 INFO    alarm STARTED: high (battery at 80%, at or above 80% and charging)
+    2026-12-09 14:25:02 INFO    alarm STOPPED: high (charger unplugged; battery at 83%)
+    2026-12-09 15:10:00 INFO    computer was asleep for about 42 min; checking the battery now
+    2026-12-09 15:30:00 INFO    monitor stopped
+
+---
+
+## Configuration
+
+Priority, highest first: **command-line options > config file > built-in
+defaults.** The config file is optional. It is read from
+`~/.battery_alarm/config.ini` if it exists, or from `--config FILE` (which must
+exist). Copy `config.example.ini`, which documents every setting:
+
+    mkdir -p ~/.battery_alarm
+    cp config.example.ini ~/.battery_alarm/config.ini
+
+    [battery_alarm]
+    low_threshold = 30
+    volume = 60
+
+| Setting (config file) | Command line | Default | Valid values |
+|---|---|---|---|
+| `low_threshold` | `--low` | 30 | 0 to 100 |
+| `rearm_above` | `--rearm-above` | 32 | 0 to 100 |
+| `high_threshold` | `--high` | 80 | 0 to 100 |
+| `rearm_below` | `--rearm-below` | 78 | 0 to 100 |
+| `check_interval` | `--interval` | 30 | more than 0 (seconds) |
+| `repeat_seconds` | `--repeat` | 5 | more than 0 (seconds) |
+| `snooze_minutes` | `--snooze-minutes` | 5 | more than 0, at most 1440 |
+| `volume` | `--volume` | 100 | 0 to 100 (0 = silent) |
+| `log_file` | `--log-file` | `~/.battery_alarm/battery_alarm.log` | a path |
+
+The four thresholds are also checked **together**:
+`0 <= low_threshold < rearm_above < rearm_below < high_threshold <= 100`.
+
+**Invalid values are rejected before anything starts**, with a message naming
+the setting, exit code 2, and no alarm or log file created:
+
+    Configuration error: command line: 'volume' must be at most 100, got 150
+    Configuration error: /home/you/.battery_alarm/config.ini: 'volume' must be a number, got 'loud'
+    Configuration error: /home/you/.battery_alarm/config.ini: unknown setting 'low_treshold' (allowed: ...)
+    Configuration error: invalid thresholds: low threshold (40) must be >= 0 and below the low re-arm level (32). ...
+
+Typos in the config file are errors, not silently ignored.
+
+### Volume
+
+`volume` is a percentage of the system volume.
+
+| OS | How |
+|---|---|
+| Linux | `paplay --volume=...` (linear). Not applied if only `canberra-gtk-play` is available |
+| macOS | `afplay -v ...` |
+| Windows | Beeps cannot be volume-controlled; only `0` (silent) has an effect |
+
+`volume = 0` mutes the sound completely; the notification is still shown. Try a
+volume without a battery: `python -m battery_alarm.trigger --percent 20 --volume 30`.
+
+### Other constants (`battery_alarm/config.py`)
+
+These are not exposed as options; change the file if you need to.
+
+| Constant | Default | Meaning |
+|---|---|---|
+| `NOTIFICATION_REPEAT_SECONDS` | 60 | gap between repeated desktop notifications |
+| `COMMAND_TIMEOUT_SECONDS` | 10 | max time for one OS sound/notify command |
+| `LOG_MAX_BYTES`, `LOG_BACKUP_COUNT` | 1000000, 3 | log rotation |
+| `SHUTDOWN_POLL_SECONDS` | 0.5 | wait slice, so Ctrl+C and snooze requests are handled promptly |
+| `WAKE_GAP_SECONDS` | 10 | a stall longer than this (beyond the 0.5 s step) is treated as "the computer slept" |
+| `MAX_SNOOZE_SECONDS` | 86400 | longest allowed snooze |
+| `CONFIG_FILE`, `CONTROL_FILE`, `LOCK_FILE` | `~/.battery_alarm/...` | config, snooze requests, single-instance lock |
+
+---
+
+## Snooze
+
+Silence a ringing alarm without stopping the monitor:
+
+| How | What it does |
+|---|---|
+| type `s` then Enter in the monitor's terminal | snooze for the default length (5 min) |
+| type `s 10` then Enter | snooze for 10 minutes |
+| type `c` then Enter | cancel the snooze, the alarm resumes now |
+| `python -m battery_alarm.snooze` (another terminal) | snooze for the default length |
+| `python -m battery_alarm.snooze --minutes 10` | snooze for 10 minutes |
+| `python -m battery_alarm.snooze --cancel` | cancel the snooze, resume now |
+
+The `snooze` command works for a monitor running in the background too. It
+prints whether a running monitor picked the request up (exit code 0) or not
+(exit code 1). For a quick "is it running?" check use
+`python -m battery_alarm.snooze --cancel --wait 1`: unlike a plain snooze, it
+does nothing if no snooze is active, so it cannot silence a ringing alarm.
+
+Rules:
+
+- The monitor keeps checking the battery during a snooze. When the snooze ends
+  it takes a fresh reading: if the problem persists the alarm resumes
+  (`alarm RESUMED`), otherwise nothing rings.
+- A snooze belongs to one alarm. It is **cancelled** when that alarm's condition
+  ends (charger plugged in for the low alarm; charger unplugged or battery
+  below 80% for the high alarm; battery rising above the low level by itself),
+  or when the alarm changes kind. A later alarm rings at once.
+- Sleep counts: if the laptop sleeps for longer than the rest of the snooze, the
+  alarm resumes right after wake-up.
+- Snoozing when nothing rings is ignored; snoozing again restarts the timer;
+  if the battery cannot be read when the snooze ends, the alarm resumes.
+- Length: more than 0 and at most 24 hours.
+
+---
+
+## Running in the background and at startup
+
+The monitor is an ordinary program that must run **as you, inside your login
+session**: notifications and sound need your desktop. So the right place to
+start it is "at login", not at boot and not as a system service or root.
+
+`python -m battery_alarm.service` writes the right file for your OS with the
+correct absolute paths (to your venv's Python and the project's entry script),
+and **prints the commands to run next without running them**. It never
+overwrites a file unless you add `--force`.
+
+    python -m battery_alarm.service show                 # preview the file and commands
+    python -m battery_alarm.service install              # write the file
+    python -m battery_alarm.service install -- --interval 20 --low 25   # options for the monitor go after --
+
+Install while your venv is active, so the file points at the venv's Python.
+
+Common behaviour:
+
+- Only one monitor can run (lock file `~/.battery_alarm/monitor.pid`). A second
+  start prints `Battery Alarm is already running (PID n)` and exits with code 3.
+  A lock left by a crash or power cut is detected and ignored.
+- After a crash the service is restarted. Exit codes 1, 2 and 3 (no battery,
+  bad config, already running) cannot be fixed by restarting: the systemd unit
+  is told not to restart on them, while launchd (every 30 s) and Task Scheduler
+  (a few times) may retry, so read the log for the message and fix the cause.
+- Stopping with the OS's stop command is a graceful shutdown: the alarm is
+  silenced and `monitor stopped` is logged.
+- The log file (default `~/.battery_alarm/battery_alarm.log`) is the first place
+  to look.
+
+### Linux: systemd user service (recommended)
+
+    cd ~/Marvin/develop/battery-alarm        # your project folder
+    source .venv/bin/activate
+    python -m battery_alarm.service install
+    systemctl --user daemon-reload
+    systemctl --user enable --now battery-alarm.service
+
+Check it:
+
+    systemctl --user status battery-alarm.service
+    journalctl --user -u battery-alarm.service -f
+    tail -f ~/.battery_alarm/battery_alarm.log
+    python -m battery_alarm.snooze --cancel --wait 1 ; echo $?   # 0 = a monitor answered
+
+It starts at every login and restarts after a crash. To stop and remove it:
+
+    systemctl --user disable --now battery-alarm.service
+    rm ~/.config/systemd/user/battery-alarm.service
+
+**If the sound plays but no notification appears** when started this way, use
+the autostart entry instead, which runs inside your desktop session with its
+full environment:
+
+    systemctl --user disable --now battery-alarm.service
+    python -m battery_alarm.service install --target autostart
+
+It then starts at your next login (to start it now: `python -m battery_alarm.cli monitor &`).
+Remove it by deleting `~/.config/autostart/battery-alarm.desktop`.
+
+### macOS: launchd LaunchAgent
+
+    cd /path/to/battery-alarm
+    source .venv/bin/activate
+    python -m battery_alarm.service install
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.batteryalarm.monitor.plist
+
+Check: `launchctl print gui/$(id -u)/com.batteryalarm.monitor`. Output is also
+written to `~/.battery_alarm/launchd.log`. Stop and remove:
+
+    launchctl bootout gui/$(id -u)/com.batteryalarm.monitor
+    rm ~/Library/LaunchAgents/com.batteryalarm.monitor.plist
+
+Only install this on a MacBook: on a Mac without a battery the monitor exits
+with code 1 and launchd would keep retrying every 30 seconds.
+
+### Windows: Task Scheduler
+
+    cd C:\path\to\battery-alarm
+    .venv\Scripts\activate
+    python -m battery_alarm.service install
+    schtasks /Create /TN "BatteryAlarm" /XML "%USERPROFILE%\.battery_alarm\battery-alarm-task.xml" /F
+    schtasks /Run /TN "BatteryAlarm"
+
+The task runs `pythonw.exe` (no console window) at every logon. The log is
+`%USERPROFILE%\.battery_alarm\battery_alarm.log`. Check and remove:
+
+    schtasks /Query /TN "BatteryAlarm" /V /FO LIST
+    schtasks /End /TN "BatteryAlarm"
+    schtasks /Delete /TN "BatteryAlarm" /F
+
+The task is created from an XML file on purpose. A task made with plain
+`schtasks /Create /SC ONLOGON` gets two Windows defaults that would silently
+break a battery monitor: **"stop the task if the computer switches to battery
+power"** and a **72-hour run-time limit**. The generated XML turns both off.
+
+### Quick and temporary (any OS)
+
+Not persistent across reboots or logouts, but fine for a try-out:
+
+    nohup python -m battery_alarm.monitor --quiet > /dev/null 2>&1 &     # Linux/macOS
+    pkill -TERM -f battery_alarm.monitor                                 # stop it gracefully
+
+### Sleep, idle and wake-up
+
+- **Idle / screen locked:** the monitor keeps running and checking. Notifications
+  appear on the lock screen or when you unlock (depends on the OS); the sound
+  plays regardless.
+- **Sleep / hibernate:** nothing runs while the computer sleeps. On wake the
+  monitor notices that the clock jumped, logs
+  `computer was asleep for about N min; checking the battery now`, and checks
+  at once. A snooze that would have ended during the sleep ends right away. If
+  the OS cannot read the battery for a moment after waking, the next check (at
+  most one interval later) catches it.
+
+---
+
+## Standalone executable (optional)
+
+This builds one file that runs without Python installed. It uses
+**PyInstaller**, a third-party tool. It is a build-time tool only: it is **not**
+in `requirements.txt`, nothing in the program imports it, and you only need it
+if you want the executable. (Your rule was standard library plus `psutil`
+unless approved; skip this section if you would rather not use PyInstaller.)
+
+    pip install pyinstaller
+    python -m battery_alarm.build_executable            # add --no-console on Windows
+    dist/battery-alarm --help                           # dist\battery-alarm.exe on Windows
+
+The executable takes the same commands as the entry script:
+
+    dist/battery-alarm monitor --interval 20
+    dist/battery-alarm snooze --minutes 10
+    dist/battery-alarm service install      # writes a startup file that runs the executable itself
+
+What was verified (Linux x86-64, built in a clean environment): it builds
+(about 8.5 MB), every command starts, `monitor --simulate` writes the correct
+log, configuration errors exit with code 2, `snooze` reports no monitor, and
+`service show` points at the executable. This testing found and fixed one bug
+(`read` crashed in the packaged build). **Not verified:** macOS and Windows
+builds, and desktop notifications from the packaged build.
+
+An executable only runs on the OS and CPU type it was built on. On Linux it
+also needs a glibc at least as new as the build machine's, so build on the
+oldest machine you want to support. `build/`, `dist/` and `*.spec` are in
+`.gitignore`.
+
+---
+
+## Tests
+
+    pytest -v                                        # everything: 488 tests, about 7 s
+    pytest tests/test_decision.py -v                 # one file
+    pytest -k "wake or snooze" -v                    # by keyword
+
+| File | Tests | What it covers |
+|---|---|---|
+| `test_battery.py` | 10 | reading psutil: normal, charging, no battery, unknown plug state |
+| `test_decision.py` | 71 | the alarm rules: table-driven edge cases (exactly 30, 29, 31, 32, 33, 79/80/81, charger events, flapping) |
+| `test_simulate.py` | 13 | the fake-reading helper |
+| `test_alarm.py` | 54 | per-OS notification/sound commands, volume, fallbacks, the repeating alarm thread |
+| `test_controller.py` | 18 | decision + mocked alarm: the exact `start`/`stop` calls |
+| `test_trigger.py` | 10 | ringing the alarm for a fake value |
+| `test_monitor.py` | 40 | the loop step by step (`35 -> 30 -> 28 -> plugged in -> 31 -> 33`), logging, read failures, Ctrl+C and SIGTERM on a real process |
+| `test_snooze.py` | 33 | snooze expires and resumes; cancelled by the charger; request files; a real monitor process + the real `snooze` command |
+| `test_control.py` | 55 | request file, keyboard parsing, the snooze command |
+| `test_settings.py` | 61 | config file/CLI precedence and about 40 invalid-config cases |
+| `test_instance.py` | 28 | single-instance lock, stale and reused process ids, through `main()` |
+| `test_wake.py` | 26 | sleep/idle/wake with a simulated suspend: drained while asleep, charger plugged during sleep, snooze across sleep, no false wake-ups |
+| `test_scenarios.py` | 8 | a whole drain-and-charge day (exact events), 10,000 idle checks, long unreadable battery |
+| `test_service.py` | 36 | generated systemd/autostart/launchd/Windows files parse and quote correctly |
+| `test_packaging.py` | 25 | command dispatcher, entry script, executable build command, running with no console |
+
+`tests/conftest.py` redirects the config, control, lock and log files to a
+temporary folder, so tests never read or change your real `~/.battery_alarm`.
+
+What automated tests cannot do is suspend a real laptop or drain a real battery.
+That is covered by the checklist below.
+
+---
+
+## Final tests on a real laptop
+
+These need your hardware. Each shows what to do and what the log must say.
+Open the log in a second terminal while you test:
+
+    tail -f ~/.battery_alarm/battery_alarm.log
+
+Pick `X` = your current battery percentage (below about 70% so there is room to
+charge). The thresholds below are shifted around `X` so a full cycle takes
+minutes, not hours. They must keep the order
+`low < rearm_above < rearm_below < high <= 100`.
+
+### Test A: a full drain-and-charge cycle
+
+Start **unplugged**:
+
+    python -m battery_alarm.monitor --interval 5 --low X+3 --rearm-above X+5 --rearm-below X+7 --high X+9
+
+(replace `X+3` etc. with real numbers, e.g. X=60: `--low 63 --rearm-above 65 --rearm-below 67 --high 69`).
+
+| Step | Do | Expect |
+|---|---|---|
+| A1 | start it, unplugged | within one check: `alarm STARTED: low`, notification and a repeating sound |
+| A2 | plug in the charger | within one check: `alarm STOPPED: low (charger plugged in ...)`, sound stops |
+| A3 | keep charging until the battery reaches `X+9` | `alarm STARTED: high`, a *different* sound and message |
+| A4 | unplug the charger | `alarm STOPPED: high (charger unplugged ...)`, sound stops |
+| A5 | (optional) keep using it on battery down to `X+3` | `alarm STARTED: low` again (the drain half of the cycle) |
+
+Pass if: each start/stop appears exactly once (no repeated lines), sound plays
+only between a start and its stop, and nothing rings in between.
+
+Optional full-size run: use the default thresholds (`python -m battery_alarm.monitor`),
+drain from a full battery to 30%, plug in, charge to 80%, unplug. It takes hours.
+
+### Test B: idle, sleep and wake-up
+
+Use `--interval 10 --verbose` so readings are frequent.
+
+| Step | Do | Expect |
+|---|---|---|
+| B1 Idle | lock the screen and leave it 10 minutes (do not sleep) | readings keep appearing about every 10 s with no gaps; no `asleep` line |
+| B2 Charger plugged in during sleep | unplugged with a low alarm ringing (thresholds above `X`); close the lid for 2 minutes; **plug in the charger while asleep**; open the lid | `computer was asleep for about 2 min; checking the battery now`, then `alarm STOPPED: low (charger plugged in ...)` within a second or two of waking |
+| B3 Snooze across sleep | ring the low alarm; type `s 1` (1 minute); sleep for 3 minutes; wake | `computer was asleep ...`, then `alarm RESUMED: low (snooze ended ...)` straight after wake, not up to 10 s later |
+| B4 Threshold crossed while asleep | **plug in** at `X` and start with `--low X-5 --rearm-above X-3 --rearm-below X+1 --high X+2`; then sleep 10 minutes while it charges | after waking: `computer was asleep ...` and, if the battery reached `X+2` during the sleep, `alarm STARTED: high` within seconds |
+| B5 After wake the alarm is normal | after B2-B4, keep it running 5 more minutes | no duplicate or missing alarms; Ctrl+C still shuts down cleanly (`monitor stopped`) |
+
+Charging while asleep is much faster than draining while asleep, which is why
+B4 uses the high alarm. Linux and macOS: the clock stops during sleep; Windows
+counts it. The monitor handles both.
+
+Also test it as a background service (see the OS section above): reboot or
+log out and in, confirm it started on its own (`python -m battery_alarm.snooze --cancel --wait 1`
+exits 0), then repeat A1-A2.
+
+**Please send me the log lines of anything that did not match.** A results
+table you can fill in:
+
+| Test | Date | OS / laptop | Result | Notes |
+|---|---|---|---|---|
+| A | | | | |
+| B1 | | | | |
+| B2 | | | | |
+| B3 | | | | |
+| B4 | | | | |
+| Service starts at login | | | | |
+
+---
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `pytest: command not found` | The venv is not active. Run `source .venv/bin/activate` from the project folder. |
+| `ensurepip is not available` or venv creation fails | `sudo apt install python3-venv`, then create the venv again. |
+| `externally-managed-environment` error from pip | Activate the venv first, then `pip install`. |
+| `command not found: python` | Use `python3` outside the venv; `python` works inside it. |
+| `No battery detected on this machine` (exit 1) | Desktop, VM or WSL has no battery. Use a physical laptop. |
+| Percentage looks wrong or never changes | `upower -i $(upower -e \| grep BAT)` shows what Ubuntu reports. If that is wrong too, it is a driver/hardware issue. |
+| `Battery Alarm is already running (PID n)` (exit 3) | A monitor is already running (maybe the service). Use `python -m battery_alarm.snooze` to control it, or stop it first. A stale lock is detected automatically; if in doubt delete `~/.battery_alarm/monitor.pid`. |
+| `Configuration error: ...` (exit 2) | The message names the bad setting and where it came from (command line or the config file path). Fix it and run again. |
+| Settings in `config.ini` seem ignored | A command-line option overrides the file. Check the section header is exactly `[battery_alarm]`. |
+| No notification on Linux | Run `notify-send "test" "hello"`. If nothing appears, install `libnotify-bin`. Notifications cannot appear over SSH or without a desktop session. |
+| No sound on Linux | Run `paplay /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga`. If silent, check volume and output device; if the file is missing install `sound-theme-freedesktop` and `pulseaudio-utils`. |
+| You only see `[BATTERY ALARM]` text and hear a beep | The OS notification/sound tools were not found or failed; see the two rows above. |
+| Sound but no notification when run by systemd | Use the autostart entry instead: `python -m battery_alarm.service install --target autostart` (after disabling the systemd service). |
+| `systemctl --user status` shows `failed` | `journalctl --user -u battery-alarm.service -n 50`. Common causes: the venv was moved or deleted (reinstall with `service install --force`), or exit code 1/2/3 (no battery, bad config, already running). |
+| The service does not start after login | `systemctl --user is-enabled battery-alarm.service` must say `enabled`. Run `systemctl --user enable --now battery-alarm.service`. |
+| Windows task never runs or stops on battery | It must be created from the generated XML (see the Windows section), not with a plain `schtasks /SC ONLOGON`. Check with `schtasks /Query /TN "BatteryAlarm" /V /FO LIST`. |
+| `python -m battery_alarm.snooze` says no running monitor picked up the request | Start the monitor first. The request is discarded when a monitor starts. |
+| Typing `s` + Enter does nothing | It only works in the terminal the monitor runs in. For a background monitor use `python -m battery_alarm.snooze`. |
+| Nothing in the log file | Check the path on the `logging to ...` line. Default: `~/.battery_alarm/battery_alarm.log`. |
+| No `asleep` line after waking | It appears only if the stall was longer than 10 s beyond the normal step. Run with `--verbose` and compare reading timestamps around the sleep. |
+| `build` says PyInstaller is not installed | `pip install pyinstaller` (build-time only). |
+
+---
+
+## Known limitations per OS
+
+**All OSes**
+
+- It runs in your login session, not at boot, and not as root or a system service.
+- The battery is polled (default every 30 s); the alarm can be up to one
+  interval late, except right after waking from sleep.
+- Nothing runs while the computer is asleep; the check on wake-up is immediate.
+- If the OS reports the plug state as unknown, it is treated as "not charging"
+  (so the high alarm can never fire from an unknown state).
+- Do Not Disturb / Focus modes may hide the notification; the sound still plays.
+- The snooze keyboard shortcut needs the monitor's own terminal; the snooze
+  command works for a background monitor of the same user.
+- Settings use INI format only.
+
+**Linux**
+
+- Needs `notify-send` and `paplay` (or `canberra-gtk-play`). Ubuntu Desktop has
+  them; minimal or headless installs fall back to a console message and the
+  terminal bell.
+- Volume works with `paplay` only; with just `canberra-gtk-play` it has no effect
+  (0 still mutes).
+- Battery data comes from the kernel (`/sys/class/power_supply`) through psutil.
+  A few laptops expose the charger state oddly; check `upower` if readings look wrong.
+- The systemd user service has not been run on a real desktop by me. If
+  notifications do not show, use the autostart entry.
+
+**macOS**
+
+- Untested on a real Mac (commands are verified by tests only).
+- `osascript` notifications may need permission in System Settings >
+  Notifications, and appear as coming from Script Editor.
+- Install the LaunchAgent only on a MacBook (see above).
+
+**Windows**
+
+- Untested on a real Windows machine (the generated task XML and commands are
+  verified by parsing tests only).
+- Beeps have no volume control; only `volume = 0` has an effect.
+- Balloon notifications can be suppressed by Focus Assist, and the beep needs
+  working sound hardware.
+- Stopping the task with `schtasks /End` may end the process abruptly, so no
+  `monitor stopped` line is logged; the stale lock file is detected on the next
+  start.
+
+**Standalone executable**
+
+- Built and checked on Linux only; each OS needs its own build.
+
+---
+
+## Project structure
+
+    battery-alarm/
+    ├── .gitignore
+    ├── requirements.txt         psutil (and pytest for the tests)
+    ├── README.md
+    ├── config.example.ini       copy to ~/.battery_alarm/config.ini
+    ├── run_battery_alarm.py     entry script for services and the executable
+    ├── battery_alarm/
+    │   ├── __init__.py
+    │   ├── __main__.py          `python -m battery_alarm`: the Phase 1 reader
+    │   ├── reader.py            Phase 1: print battery status
+    │   ├── battery.py           Phase 1: read the battery (psutil)
+    │   ├── config.py            all default constants
+    │   ├── decision.py          Phase 2: pure alarm rules (state machine)
+    │   ├── simulate.py          Phase 2: fake readings through decide()
+    │   ├── alarm.py             Phase 3: notification + repeating sound, per OS
+    │   ├── controller.py        Phase 3: state change -> alarm start/stop
+    │   ├── trigger.py           Phase 3: ring the real alarm for a fake value
+    │   ├── monitor.py           Phase 4-6: the main loop, logging, shutdown, snooze, wake
+    │   ├── settings.py          Phase 5: defaults < config file < command line, validated
+    │   ├── control.py           Phase 5: snooze requests (keyboard + request file)
+    │   ├── snooze.py            Phase 5: the snooze command
+    │   ├── instance.py          Phase 6: single-instance lock
+    │   ├── cli.py               Phase 6: one entry point with commands
+    │   ├── service.py           Phase 6: generate start-at-login files
+    │   └── build_executable.py  Phase 6: optional PyInstaller build
+    └── tests/                   15 files, 488 tests (see Tests)
+
+Design rule kept throughout: battery reading, alarm output and decision logic
+are separate modules, each testable alone, and no threshold is hardcoded in
+logic.
+
+---
+
+## Decisions
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | Is "plugged in" the right meaning of "charging"? | **Confirmed by you:** yes |
+| 2 | Is an unknown plug state treated as "not charging"? | **Confirmed by you:** yes; it never triggers the high alarm |
+| 3 | High alarm re-arm rule | Re-arm only below 78%. Replugging at 85% stays silent |
+| 4 | Does the 80% alarm stop if the battery drops below 80% while plugged in? | Yes |
+| 5 | Re-arm after the charger stops the low alarm | **Decided by you:** alarm again as soon as you unplug at <= 30%. The 32% buffer applies only when the battery rose above 30% on its own while unplugged (so plugging in and out at 30% rings again) |
+| 6 | What does a snooze cover? | One alarm episode; a later alarm rings at once |
+| 7 | Snooze while nothing rings | Ignored (logged) |
+| 8 | "Problem persists" at snooze expiry | Judged by a fresh reading; unreadable battery means the alarm resumes |
+| 9 | Config file format | INI (TOML needs Python 3.11+, JSON has no comments) |
+| 10 | Volume | 0-100% of system volume; 0 = silent but the notification shows; Windows cannot set volume |
+| 11 | Snooze limits | More than 0 and at most 24 hours |
+| 12 | How to snooze | Keyboard in the monitor's terminal, plus a request-file command for background monitors |
+| 13 | Two monitors at once | Refused with exit code 3, using a lock file that survives crashes. `--simulate` skips the lock |
+| 14 | Wake-up detection | A stall of more than 10 s beyond the 0.5 s step means "slept": log it and check at once; sleep time the monotonic clock missed is taken off a running snooze |
+| 15 | Startup helper | `service` writes the file and prints the commands, but never runs `systemctl`/`launchctl`/`schtasks` for you |
+| 16 | Linux startup | systemd user service wanted by `default.target`; XDG autostart as the fallback |
+| 17 | Windows startup | Task Scheduler from generated XML, because plain `schtasks /SC ONLOGON` stops on battery power and has a 72-hour limit |
+| 18 | Executable | PyInstaller, optional, build-time only, kept out of `requirements.txt` (needs your approval to adopt) |
+| 19 | `python -m battery_alarm` | Stays the Phase 1 reader so your earlier steps still work; the program is `python -m battery_alarm.monitor` or the `monitor` command |
+
+---
+
+## Build log by phase
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Battery reading (psutil), console output, unit tests | Built (manual unplug test on your laptop pending) |
+| 2 | Pure decision function, low **and** high alarm, table-driven tests | Approved (with the charger re-arm change) |
+| 3 | Desktop notification + repeating sound, non-blocking | Approved |
+| 4 | Main monitoring loop, Ctrl+C shutdown, file logging | Approved |
+| 5 | Snooze, configurable thresholds/volume, config validation | Approved |
+| 6 | Background running, startup per OS, packaging, final tests | **Built, awaiting your approval** (real-laptop final tests pending) |
+
+Phase 6 added: single-instance lock, wake-from-sleep handling, safe operation
+with no console (Windows `pythonw`), `--quiet`, the `cli` entry point and
+`run_battery_alarm.py`, the startup-file generator, the optional executable
+build, the sleep/idle/wake and drain-and-charge tests, and this README. Writing
+the tests and building the executable found and fixed three bugs: the service
+generator swallowing its own options, an over-broad process match in the lock
+check, and the `read` command crashing in the packaged build. A fourth came from
+your own test run (Python 3.14): Ctrl+C arriving while the alarm thread was
+starting made shutdown fail with `cannot join thread before it is started`. The
+alarm no longer joins a thread that never started, and the monitor now writes
+`alarm STARTED`/`STOPPED` to the log only after the alarm was really started or
+stopped (before, the line came first, so a test waiting for it could interrupt
+the start). Three new tests reproduce this deterministically and fail on the
+old code.
+
+The sections below are the original notes and manual tests for Phases 1 to 5.
+
+### Phase 1: Battery reading
 
 Reads battery percentage and plugged-in state and prints them. No thresholds,
 alarms, or UI yet.
 
-### Usage
+#### Usage
 
     python -m battery_alarm                 # print every 3 s, Ctrl+C to stop
     python -m battery_alarm --interval 2    # custom interval
@@ -143,13 +710,13 @@ Example output:
 
     [14:03:11] Battery:  76.0% | Charging: yes
 
-### Tests
+#### Tests
 
     pytest -v
 
 Expected: `10 passed`.
 
-### Manual test
+#### Manual test
 
 1. Run `python -m battery_alarm --interval 2`.
 2. Confirm the percentage and `Charging:` match your OS battery indicator.
@@ -159,7 +726,7 @@ Expected: `10 passed`.
 6. (Desktop/VM) `python -m battery_alarm --once` prints a "No battery" message
    and exits with code 1.
 
-### Design decisions
+#### Design decisions
 
 - `is_charging` means "external power connected" (psutil `power_plugged`).
 - If the OS reports the plugged state as unknown (None), it is treated as
@@ -171,7 +738,7 @@ Expected: `10 passed`.
 
 ---
 
-## Phase 2: Decision logic (approved)
+### Phase 2: Decision logic (approved)
 
 A pure function with no sound, UI, clock or I/O (`battery_alarm/decision.py`):
 
@@ -181,7 +748,7 @@ Thresholds default to `config.py` and can be overridden with keyword arguments
 (`low_threshold`, `rearm_above`, `high_threshold`, `rearm_below`), which is
 what Phase 5 will use.
 
-### State machine
+#### State machine
 
 | State | Meaning |
 |---|---|
@@ -193,7 +760,7 @@ what Phase 5 will use.
 
 `state.is_ringing` is true only for `LOW_ALARM` and `HIGH_ALARM`.
 
-### Rules as implemented
+#### Rules as implemented
 
 - `IDLE` -> `LOW_ALARM` when unplugged and percent <= 30.
 - `IDLE` -> `HIGH_ALARM` when charging and percent >= 80.
@@ -214,7 +781,7 @@ what Phase 5 will use.
   must satisfy `0 <= low < low re-arm < high re-arm < high <= 100`) raise
   `ValueError` with a clear message.
 
-### Run the tests
+#### Run the tests
 
     pytest tests/test_decision.py -v   # Phase 2 logic only
     pytest -v                          # everything
@@ -225,7 +792,7 @@ lockout boundaries, charger plugged in during an alarm, ...) and multi-step
 sequences (30<->31 flapping, 79<->80 flapping, the spec sequence, a charger
 blip at 15%, a full drain/charge cycle).
 
-### Manual test (no battery needed)
+#### Manual test (no battery needed)
 
 `simulate` feeds fake readings through `decide`. Each argument is a percent;
 add a trailing `c` when the charger is plugged in.
@@ -264,13 +831,13 @@ add a trailing `c` when the charger is plugged in.
 6. Bad input: `python -m battery_alarm.simulate abc` prints an error and exits
    with code 2.
 
-## Phase 3: Alarm output (approved)
+### Phase 3: Alarm output (approved)
 
 Desktop notification plus a repeating sound, using only OS built-ins and the
 standard library. The alarm runs in a background thread, so the main loop is
 never blocked.
 
-### Modules
+#### Modules
 
 | File | Role |
 |---|---|
@@ -278,7 +845,7 @@ never blocked.
 | `controller.py` | `sync_alarm(alarm, previous_state, current_state)`: starts the alarm when entering `LOW_ALARM`/`HIGH_ALARM`, stops it when leaving, does nothing otherwise |
 | `trigger.py` | Manual test tool: rings the real alarm for a fake battery value |
 
-### How it behaves
+#### How it behaves
 
 - `start(kind)` shows a desktop notification straight away and then plays the
   sound every `ALARM_REPEAT_SECONDS` (5 s) until `stop()`. The notification is
@@ -295,7 +862,7 @@ never blocked.
   (`[BATTERY ALARM] ...` on stderr) and the terminal bell, so it is never
   completely silent.
 
-### What each OS uses
+#### What each OS uses
 
 | OS | Notification | Sound |
 |---|---|---|
@@ -311,7 +878,7 @@ If one is missing (these are OS packages, not Python dependencies):
 
     sudo apt install -y libnotify-bin pulseaudio-utils sound-theme-freedesktop
 
-### Run the tests
+#### Run the tests
 
     pytest tests/test_alarm.py tests/test_controller.py tests/test_trigger.py -v
     pytest -v        # everything
@@ -333,7 +900,7 @@ The tests cover:
   `stop()`; flapping 30/31 gives one of each, not repeated).
 - One end-to-end test with the real `RepeatingAlarm` and fake outputs.
 
-### Manual test (rings the real alarm)
+#### Manual test (rings the real alarm)
 
 Turn your volume up, then from the project root with the venv active:
 
@@ -365,7 +932,7 @@ Turn your volume up, then from the project root with the venv active:
    Expected: a `[BATTERY ALARM] Battery low: ...` line and a terminal beep
    instead of a desktop notification and sound.
 
-## Phase 4: Main monitoring loop (approved)
+### Phase 4: Main monitoring loop (approved)
 
 This is the real program: it combines battery reading (Phase 1), the decision
 logic (Phase 2) and the alarm (Phase 3).
@@ -378,7 +945,7 @@ logic (Phase 2) and the alarm (Phase 3).
 Stop it with **Ctrl+C** (or `kill <pid>`, which sends SIGTERM). The Phase 1
 reader (`python -m battery_alarm`) is unchanged and still available.
 
-### How it works
+#### How it works
 
 - `Monitor` (in `monitor.py`) checks immediately on start, then every
   `CHECK_INTERVAL_SECONDS` (default 30, or `--interval`).
@@ -399,7 +966,7 @@ reader (`python -m battery_alarm`) is unchanged and still available.
 - **A log file problem** (unwritable path) prints a warning and the monitor
   carries on with console logging.
 
-### Log file
+#### Log file
 
 Default location: `~/.battery_alarm/battery_alarm.log` (created automatically,
 works from any directory). It rotates at about 1 MB and keeps 3 old files
@@ -415,7 +982,7 @@ works from any directory). It rotates at about 1 MB and keeps 3 old files
 Reasons logged for a stop: `charger plugged in`, `battery rose above 30%`,
 `charger unplugged`, `battery dropped below 80%`, `monitor shutting down`.
 
-### Run the tests
+#### Run the tests
 
     pytest tests/test_monitor.py -v
     pytest -v        # everything
@@ -438,7 +1005,7 @@ Reasons logged for a stop: `charger plugged in`, `battery rose above 30%`,
   **real subprocess** that is sent SIGINT and SIGTERM (Linux/macOS only) and
   must exit with code 0 after stopping the alarm.
 
-### Manual test
+#### Manual test
 
 Run from the project root with the venv active. Turn the volume up.
 
@@ -494,12 +1061,12 @@ A real drain-and-charge test is part of the Phase 6 final tests, because the
 thresholds only become configurable in Phase 5 (so a real test now would mean
 waiting for the battery to drain to 30%).
 
-## Phase 5: User controls (built, awaiting approval)
+### Phase 5: User controls (approved)
 
 Snooze, settings from a config file or the command line, volume, and
 validation of all of it.
 
-### Snooze
+#### Snooze
 
 Three ways to snooze a ringing alarm (the keyboard needs the monitor's
 terminal; the command works from anywhere, and will also work once the monitor
@@ -544,7 +1111,7 @@ Log lines:
     snooze cancelled: charger plugged in
     alarm RESUMED: low (snooze cancelled by user)
 
-### Settings
+#### Settings
 
 Priority, highest first: **command-line options > config file > built-in defaults**.
 
@@ -585,7 +1152,7 @@ names the setting, exit code 2, and no alarm or log file created. Examples:
 
 Typos in the config file are errors rather than being silently ignored.
 
-### Volume
+#### Volume
 
 `volume` is a percentage of the system volume, 0 to 100.
 
@@ -599,7 +1166,7 @@ Typos in the config file are errors rather than being silently ignored.
 notification is still shown. The terminal-bell fallback has no volume control.
 Try a volume without a battery: `python -m battery_alarm.trigger --percent 20 --volume 30`.
 
-### Run the tests
+#### Run the tests
 
     pytest -v        # everything: 360 tests
     pytest tests/test_snooze.py tests/test_control.py tests/test_settings.py -v
@@ -631,7 +1198,7 @@ What the 149 Phase 5 tests cover:
 `conftest.py` redirects the config, control and log files to a temporary
 folder, so the tests never read or change your real `~/.battery_alarm`.
 
-### Manual test
+#### Manual test
 
 Run from the project root with the venv active. `--simulate` uses fake readings
 with the **real** alarm; a trailing `c` means charging.
@@ -704,107 +1271,3 @@ with the **real** alarm; a trailing `c` means charging.
    the alarm starts again at once. Ctrl+C to finish. (Needs the battery to be
    below 90%. Adjust the numbers if it is higher, keeping
    `low < rearm-above < rearm-below < high <= 100`.)
-
-## Phase 6: Background running and packaging (planned)
-
-- Run in the background and at startup: systemd (Linux), launchd (macOS), Task
-  Scheduler (Windows).
-- Optional standalone executable.
-- Final tests: full drain-and-charge cycle, and sleep/idle then wake-up.
-
----
-
-## Configuration (`battery_alarm/config.py`)
-
-These are the built-in defaults. Most can be overridden with a config file or
-command-line options (see Phase 5).
-
-| Constant | Default | Meaning | Used from |
-|---|---|---|---|
-| `READ_INTERVAL_SECONDS` | 3.0 | Console print interval | Phase 1 |
-| `LOW_THRESHOLD_PERCENT` | 30.0 | Low alarm at or below this | Phase 2 |
-| `REARM_ABOVE_PERCENT` | 32.0 | Low alarm re-arms only above this | Phase 2 |
-| `HIGH_THRESHOLD_PERCENT` | 80.0 | High alarm at or above this while charging | Phase 2 |
-| `HIGH_REARM_BELOW_PERCENT` | 78.0 | High alarm re-arms only below this | Phase 2 |
-| `CHECK_INTERVAL_SECONDS` | 30.0 | Main loop poll interval (`--interval`) | Phase 4 |
-| `LOG_FILE` | `~/.battery_alarm/battery_alarm.log` | Default log file (`--log-file`) | Phase 4 |
-| `LOG_MAX_BYTES` | 1000000 | Rotate the log file at this size | Phase 4 |
-| `LOG_BACKUP_COUNT` | 3 | Rotated log files to keep | Phase 4 |
-| `SHUTDOWN_POLL_SECONDS` | 0.5 | Wait slice so Ctrl+C is handled promptly | Phase 4 |
-| `ALARM_REPEAT_SECONDS` | 5.0 | Gap between repeated sounds | Phase 3 |
-| `NOTIFICATION_REPEAT_SECONDS` | 60.0 | Gap between repeated desktop notifications | Phase 3 |
-| `COMMAND_TIMEOUT_SECONDS` | 10.0 | Max time for one OS sound/notify command | Phase 3 |
-| `SNOOZE_SECONDS` | 300.0 | Default snooze length (`--snooze-minutes`) | Phase 5 |
-| `VOLUME_PERCENT` | 100.0 | Default volume (`--volume`) | Phase 5 |
-| `MAX_SNOOZE_SECONDS` | 86400.0 | Longest allowed snooze (24 h) | Phase 5 |
-| `CONFIG_FILE` | `~/.battery_alarm/config.ini` | Optional settings file (`--config`) | Phase 5 |
-| `CONTROL_FILE` | `~/.battery_alarm/control.json` | Where `battery_alarm.snooze` leaves requests | Phase 5 |
-
-## Decisions
-
-| # | Question | Decision |
-|---|---|---|
-| 1 | Is "plugged in" the right meaning of "charging"? | **Confirmed by you:** yes |
-| 2 | Is an unknown plug state treated as "not charging"? | **Confirmed by you:** yes; it never triggers the high alarm |
-| 3 | High alarm re-arm rule | Re-arm only below 78%. Replugging at 85% stays silent |
-| 4 | Does the 80% alarm stop if the battery drops below 80% while plugged in? | Yes |
-| 5 | Re-arm after the charger stops the low alarm | **Decided by you:** alarm again as soon as you unplug at <= 30%. The 32% buffer applies only when the battery rose above 30% on its own while unplugged |
-
-Phase 5 decisions I made (tell me if you want any changed):
-
-| # | Question | Decision |
-|---|---|---|
-| 6 | What does a snooze cover? | One alarm episode. It ends when the condition ends or the alarm changes kind; a later alarm rings at once |
-| 7 | Snooze while nothing rings | Ignored (logged) |
-| 8 | How is "problem persists" judged at expiry? | By a fresh battery reading; if the battery cannot be read, the alarm resumes |
-| 9 | Config file format | INI (comments allowed). TOML would need Python 3.11+, JSON has no comments |
-| 10 | Volume | 0-100% of system volume; 0 = silent but the notification still shows; Windows cannot set volume |
-| 11 | Snooze limits | More than 0 and at most 24 hours |
-| 12 | How to snooze | Keyboard in the monitor's terminal, plus a request-file command that also works for a background monitor (Phase 6) |
-
-Side effect of decision 5, worth knowing: plugging the charger in also clears
-a low lockout, so plugging in and unplugging at 30% rings again.
-
-## Troubleshooting
-
-| Problem | Fix |
-|---|---|
-| `ensurepip is not available` or venv creation fails | `sudo apt install python3-venv`, then repeat step 5. |
-| `No battery detected on this machine` | Desktop, VM or WSL has no battery. Use a physical laptop. |
-| Percentage looks wrong or never changes | `upower -i $(upower -e \| grep BAT)` shows what Ubuntu reports. If that is wrong too, it is a driver/hardware issue. |
-| `command not found: python` | Use `python3` outside the venv; `python` works inside it. |
-| `externally-managed-environment` error from pip | Activate the venv first, then `pip install`. |
-| No notification on Linux | Run `notify-send "test" "hello"`. If nothing appears, install `libnotify-bin`. Notifications cannot appear over SSH or without a desktop session. |
-| No sound on Linux | Run `paplay /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga`. If that is silent, check the volume and the output device; if it is missing, install `sound-theme-freedesktop` and `pulseaudio-utils`. |
-| `pytest: command not found` | The venv is not active. Run `source .venv/bin/activate` from the project folder. |
-| Nothing in the log file | Check the path printed on the `logging to ...` line. Default: `~/.battery_alarm/battery_alarm.log`. |
-| `Configuration error: ...` and exit code 2 | The message names the bad setting and where it came from (command line or the config file path). Fix it and run again. |
-| Settings in `~/.battery_alarm/config.ini` seem ignored | A command-line option overrides the file. Also check the section header is exactly `[battery_alarm]`. |
-| `python -m battery_alarm.snooze` says no running monitor picked up the request | Start the monitor first. The request is discarded when a monitor starts. |
-| Typing `s` + Enter does nothing | It only works in the terminal the monitor runs in (not when started in the background). Use `python -m battery_alarm.snooze` from another terminal instead. |
-| You only see `[BATTERY ALARM]` text and hear a beep | The OS tools were not found or failed; see the two rows above. |
-
-## Known limitations per OS
-
-Provisional list, completed in Phase 6 after real-device testing.
-
-- **All OSes:** the volume setting is a percentage of the system volume. Do Not
-  Disturb / Focus modes may hide the notification; the sound still plays.
-- **Linux:** volume works with `paplay`; with only `canberra-gtk-play` the
-  volume setting has no effect (0 still mutes).
-- **macOS:** volume is applied through `afplay` (untested on a real Mac).
-- **Windows:** beeps have no volume control; only `volume = 0` has an effect.
-- **Snooze (Phase 5):** the keyboard shortcut needs the monitor's own terminal.
-  The request-file command works from any terminal but only for a monitor
-  running as the same user with the same home folder.
-- **All OSes (Phase 4):** the monitor is a foreground program for now; keeping
-  it running in the background and at startup is Phase 6. While the laptop is
-  asleep no checks run; the first check after wake-up is verified in Phase 6.
-- **Linux:** needs `notify-send` and `paplay` (or `canberra-gtk-play`), which
-  Ubuntu Desktop normally has. Minimal or headless installs fall back to the
-  console message and terminal bell.
-- **macOS:** the Phase 3 code is untested on a real Mac. Notifications sent via
-  `osascript` may need permission in System Settings > Notifications.
-- **Windows:** the Phase 3 code is untested on a real Windows machine. Balloon
-  notifications can be suppressed by Focus Assist, and the beep needs working
-  sound hardware.

@@ -2,6 +2,7 @@ import sys
 import threading
 import time
 import types
+from unittest import mock
 
 import pytest
 
@@ -368,3 +369,31 @@ def test_volume_zero_is_completely_silent(monkeypatch, capsys):
     play_sound(LOW, system="Windows", volume=0)
     assert ran == []
     assert "\a" not in capsys.readouterr().out      # not even the bell
+
+
+# ----------------------- regression: Ctrl+C while the alarm thread is starting
+def test_stop_after_an_interrupted_start_does_not_raise():
+    """Found on a real machine: Ctrl+C landed between creating and starting the
+    alarm thread, and stop() then died with 'cannot join thread before it is
+    started'."""
+    alarm = RepeatingAlarm(lambda k: None, lambda k: None, 0.01, 60)
+    with mock.patch.object(threading.Thread, "start", side_effect=KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            alarm.start(LOW)
+    alarm.stop()                                   # used to raise RuntimeError
+    assert not alarm.is_running and alarm.kind is None
+
+
+def test_alarm_can_be_started_again_after_an_interrupted_start():
+    sounds = []
+    alarm = RepeatingAlarm(lambda k: sounds.append(k), lambda k: None, 0.005, 60)
+    with mock.patch.object(threading.Thread, "start", side_effect=KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            alarm.start(LOW)
+    alarm.stop()
+    alarm.start(HIGH)
+    try:
+        assert wait_for(lambda: HIGH in sounds)
+        assert alarm.kind is HIGH
+    finally:
+        alarm.stop()

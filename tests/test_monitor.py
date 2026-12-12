@@ -379,3 +379,41 @@ def test_real_signal_stops_monitor_and_alarm_cleanly(tmp_path, sig):
     text = log.read_text(encoding="utf-8")
     assert "alarm STOPPED: low (monitor shutting down)" in text
     assert "monitor stopped" in text
+
+
+# ------------------- regression: Ctrl+C in the middle of starting the alarm
+def test_ctrl_c_while_the_alarm_is_starting_shuts_down_cleanly(caplog):
+    caplog.set_level(logging.INFO)
+    alarm = mock_alarm()
+    alarm.start.side_effect = KeyboardInterrupt
+    Monitor(alarm, read_fn=Feed([st(20)]), interval_seconds=0.001).run()   # must not raise
+    assert alarm.mock_calls == [START_LOW, STOP]       # shutdown still stopped it
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("Ctrl+C" in m for m in messages) and any("monitor stopped" in m for m in messages)
+    assert not any(r.levelno >= logging.ERROR for r in caplog.records)
+
+
+def test_started_is_logged_only_after_the_alarm_was_actually_started(caplog):
+    """A test (or a person) that waits for the log line must be able to rely on
+    the alarm already running. Previously the line came first."""
+    caplog.set_level(logging.INFO)
+    alarm = mock_alarm()
+    logged_before_start = []
+    alarm.start.side_effect = lambda kind: logged_before_start.extend(
+        r.getMessage() for r in caplog.records)
+    Monitor(alarm, read_fn=Feed([st(20)]), interval_seconds=1).check_once()
+    assert not any("alarm STARTED" in m for m in logged_before_start)
+    assert any("alarm STARTED" in r.getMessage() for r in caplog.records)
+
+
+def test_stopped_is_logged_only_after_the_alarm_was_actually_stopped(caplog):
+    caplog.set_level(logging.INFO)
+    alarm = mock_alarm()
+    logged_before_stop = []
+    alarm.stop.side_effect = lambda: logged_before_stop.extend(
+        r.getMessage() for r in caplog.records)
+    monitor = Monitor(alarm, read_fn=Feed([st(20), st(20, True)]), interval_seconds=1)
+    monitor.check_once()
+    monitor.check_once()
+    assert not any("alarm STOPPED" in m for m in logged_before_stop)
+    assert any("alarm STOPPED" in r.getMessage() for r in caplog.records)

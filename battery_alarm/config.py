@@ -34,3 +34,9 @@ VOLUME_PERCENT: float = 100.0         # 0 = silent (notification only), 100 = fu
 MAX_SNOOZE_SECONDS: float = 86400.0   # sanity limit: 24 hours
 CONFIG_FILE: str = "~/.battery_alarm/config.ini"     # optional settings file
 CONTROL_FILE: str = "~/.battery_alarm/control.json"  # snooze requests from `battery_alarm.snooze`
+
+# --- Phase 6 ---
+LOCK_FILE: str = "~/.battery_alarm/monitor.pid"  # stops two monitors running at once
+# If the loop is delayed by more than this many seconds beyond its normal
+# 0.5 s step, the computer was asleep/suspended: check the battery right away.
+WAKE_GAP_SECONDS: float = 10.0

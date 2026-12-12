@@ -12,6 +12,9 @@ Try it without draining the battery (uses the REAL alarm):
 
 While an alarm rings you can snooze it: type `s` + Enter in this terminal, or
 run `python -m battery_alarm.snooze` from another one.
+
+Phase 6: only one monitor runs at a time (lock file), and after the computer
+wakes from sleep the battery is checked at once.
 """
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ from .control import (
 )
 from .controller import sync_alarm
 from .decision import AlarmState, decide
+from .instance import AlreadyRunning, InstanceLock
 from .settings import ConfigError, Settings, load_settings
 from .simulate import parse_step
 
@@ -57,6 +61,14 @@ def _minutes_text(seconds: float) -> str:
     if seconds % 60 == 0:
         return f"{int(seconds // 60)} min"
     return f"{seconds:g}s"
+
+
+def _duration_text(seconds: float) -> str:
+    if seconds < 120:
+        return f"{seconds:.0f}s"
+    if seconds < 7200:
+        return f"{seconds / 60:.0f} min"
+    return f"{seconds / 3600:.1f} h"
 
 
 def start_reason(state: AlarmState, status: BatteryStatus,
@@ -109,7 +121,7 @@ def setup_logging(log_file: str | Path | None, verbose: bool = False,
     package.propagate = False
     formatter = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s",
                                   "%Y-%m-%d %H:%M:%S")
-    if console:
+    if console and sys.stderr is not None:   # pythonw/services may have none
         handler = logging.StreamHandler(sys.stderr)
         handler.setFormatter(formatter)
         package.addHandler(handler)
@@ -184,7 +196,8 @@ class Monitor:
                  stop_event: threading.Event | None = None,
                  settings: Settings | None = None,
                  control_file: str | Path | None = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 wall_clock: Callable[[], float] = time.time) -> None:
         self._settings = settings or Settings()
         self._alarm = alarm
         self._read = read_fn
@@ -195,6 +208,7 @@ class Monitor:
         self._stop = stop_event or threading.Event()
         self._control_file = Path(control_file) if control_file else None
         self._clock = clock
+        self._wall = wall_clock
         self._commands: queue.SimpleQueue[Command] = queue.SimpleQueue()
         self._read_failing = False
         self._snooze_until: float | None = None
@@ -343,8 +357,10 @@ class Monitor:
 
         logger.debug("battery %g%%, charging=%s: %s -> %s", status.percent,
                      status.is_charging, previous.value, new_state.value)
-        self._log_transition(previous, new_state, status)
+        # Act first, then log: a "STARTED" line means the alarm really started
+        # (anything watching the log, like a test, can then rely on that).
         self._refresh_safely(new_state, status)
+        self._log_transition(previous, new_state, status)
         self.state = new_state
         return new_state
 
@@ -393,16 +409,40 @@ class Monitor:
         """Sleep one interval in short slices, handling snooze requests and
         expiry between slices. True if stop was requested."""
         deadline = time.monotonic() + self._interval
+        last_mono, last_wall = time.monotonic(), self._wall()
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return self._stop.is_set()
             if self._stop.wait(min(config.SHUTDOWN_POLL_SECONDS, remaining)):
                 return True
+            now_mono, now_wall = time.monotonic(), self._wall()
+            if self._woke_from_sleep(now_mono - last_mono, now_wall - last_wall):
+                return False        # run() checks the battery straight away
+            last_mono, last_wall = now_mono, now_wall
             try:
                 self.tick()
             except Exception:  # noqa: BLE001 - never let a tick end the loop
                 logger.exception("error while handling controls")
+
+    def _woke_from_sleep(self, mono_elapsed: float, wall_elapsed: float) -> bool:
+        """Detect that the computer was suspended since the last step.
+
+        We wait in 0.5 s steps. If a step took far longer than that, the
+        process was frozen (sleep, hibernate). On Linux/macOS the monotonic
+        clock does not count sleep but the wall clock does; on Windows both do.
+        Either way, the gap tells us. Sleep time the monotonic clock missed is
+        taken off a running snooze, so a snooze really lasts its length.
+        """
+        gap = max(mono_elapsed, wall_elapsed) - config.SHUTDOWN_POLL_SECONDS
+        if gap <= config.WAKE_GAP_SECONDS:
+            return False
+        missed = max(0.0, wall_elapsed - mono_elapsed)
+        if self._snooze_until is not None and missed > 0:
+            self._snooze_until -= missed
+        logger.info("computer was asleep for about %s; checking the battery now",
+                    _duration_text(max(mono_elapsed, wall_elapsed)))
+        return True
 
     def _shutdown(self) -> None:
         if self._audible.is_ringing:
@@ -488,6 +528,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         help=argparse.SUPPRESS)
     parser.add_argument("--verbose", action="store_true",
                         help="also log every reading")
+    parser.add_argument("--quiet", action="store_true",
+                        help="no console output; log file only")
     parser.add_argument("--simulate", nargs="+", metavar="STEP",
                         help="use fake readings instead of the real battery: "
                              "percent, with trailing 'c' if charging "
@@ -531,8 +573,24 @@ def main(argv: list[str] | None = None, alarm: Alarm | None = None,
                   file=sys.stderr)
             return 1
 
+    lock = None
+    if not args.simulate:     # simulations may run next to a real monitor
+        lock = InstanceLock(Path(config.LOCK_FILE).expanduser())
+        try:
+            lock.acquire()
+        except AlreadyRunning as exc:
+            print(f"Battery Alarm is already running ({exc}). Stop it first, or "
+                  f"control it with `python -m battery_alarm.snooze`.",
+                  file=sys.stderr)
+            return 3
+        except OSError as exc:        # e.g. read-only home: run without a lock
+            print(f"Warning: cannot write the lock file ({exc}); continuing "
+                  f"without single-instance protection.", file=sys.stderr)
+            lock = None
+
     control_file = Path(args.control_file or config.CONTROL_FILE).expanduser()
-    log_path = setup_logging(settings.log_file or config.LOG_FILE, args.verbose)
+    log_path = setup_logging(settings.log_file or config.LOG_FILE, args.verbose,
+                             console=not args.quiet)
     previous_handlers: list = []
     try:
         if log_path:
@@ -550,6 +608,8 @@ def main(argv: list[str] | None = None, alarm: Alarm | None = None,
         for sig, old in previous_handlers:
             signal.signal(sig, old)
         shutdown_logging()
+        if lock is not None:
+            lock.release()
     return 0
 
 

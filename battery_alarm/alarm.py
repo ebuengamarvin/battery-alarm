@@ -213,8 +213,14 @@ def _play_windows(kind: AlarmKind) -> bool:
 
 
 def _terminal_bell() -> None:
-    sys.stdout.write("\a")
-    sys.stdout.flush()
+    # Under pythonw.exe (Windows background) there is no stdout at all.
+    if sys.stdout is None:
+        return
+    try:
+        sys.stdout.write("\a")
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
 
 
 def play_sound(kind: AlarmKind, system: str | None = None,
@@ -237,7 +243,12 @@ def play_sound(kind: AlarmKind, system: str | None = None,
 
 
 def _console_notice(title: str, message: str) -> None:
-    print(f"[BATTERY ALARM] {title}: {message}", file=sys.stderr, flush=True)
+    if sys.stderr is None:      # no console (background process)
+        return
+    try:
+        print(f"[BATTERY ALARM] {title}: {message}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
 
 
 def _notify_worker(cmd: list[str] | None, title: str, message: str) -> None:
@@ -318,8 +329,12 @@ class RepeatingAlarm:
     def _stop_locked(self) -> None:
         if self._stop_event is not None:
             self._stop_event.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
+        thread = self._thread
+        # is_alive() is False for a thread that was created but never started
+        # (Ctrl+C can arrive between creating and starting it); join() would
+        # raise "cannot join thread before it is started".
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
         self._thread = None
         self._stop_event = None
         self._kind = None

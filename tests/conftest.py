@@ -14,3 +14,4 @@ def _isolated_user_files(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CONFIG_FILE", str(home / "config.ini"))
     monkeypatch.setattr(config, "CONTROL_FILE", str(home / "control.json"))
     monkeypatch.setattr(config, "LOG_FILE", str(home / "battery_alarm.log"))
+    monkeypatch.setattr(config, "LOCK_FILE", str(home / "monitor.pid"))
