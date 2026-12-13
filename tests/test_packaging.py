@@ -33,6 +33,8 @@ def routed(monkeypatch):
     ([], ("monitor", [])),
     (["--interval", "5"], ("monitor", ["--interval", "5"])),        # no command = monitor
     (["monitor", "--low", "25"], ("monitor", ["--low", "25"])),
+    (["settings"], ("settings", [])),
+    (["settings", "--config", "x.ini"], ("settings", ["--config", "x.ini"])),
     (["snooze", "--minutes", "3"], ("snooze", ["--minutes", "3"])),
     (["read", "--once"], ("read", ["--once"])),
     (["simulate", "35", "30"], ("simulate", ["35", "30"])),
@@ -162,3 +164,89 @@ def test_python_dash_m_battery_alarm_still_runs_the_reader(tmp_path):
     result = subprocess.run([sys.executable, "-m", "battery_alarm", "--help"],
                             cwd=ROOT, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "--once" in result.stdout
+
+
+# ------------------------------------- the settings window and two executables
+def test_settings_entry_script_works_from_any_directory(tmp_path):
+    for extra in ([], ["settings"]):                       # both spellings
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "run_settings.py"), *extra, "--help"],
+            cwd=tmp_path, capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        assert "--config" in result.stdout
+
+
+def test_cli_settings_command_without_a_display_fails_politely(monkeypatch, capsys):
+    from battery_alarm import gui
+    monkeypatch.setattr(gui, "tk", None)
+    assert cli.main(["settings"]) == 1
+    assert "python3-tk" in capsys.readouterr().err
+
+
+@pytest.fixture
+def builds(monkeypatch):
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    ran = []
+    monkeypatch.setattr(subprocess, "run",
+                        lambda cmd, cwd=None: ran.append(cmd) or mock.Mock(returncode=0))
+    return ran
+
+
+def test_both_executables_are_built_by_default(builds, capsys):
+    assert build_executable.main([]) == 0
+    assert [c[c.index("--name") + 1] for c in builds] == ["battery-alarm", "battery-alarm-settings"]
+    assert builds[0][-1].endswith("run_battery_alarm.py")
+    assert builds[1][-1].endswith("run_settings.py")
+    out = capsys.readouterr().out
+    assert "battery-alarm-settings" in out and out.count("Built:") == 2
+
+
+def test_each_build_gets_its_own_work_folder(builds):
+    build_executable.main([])
+    work = [c[c.index("--workpath") + 1] for c in builds]
+    assert work[0] != work[1]
+
+
+@pytest.mark.parametrize("only,names", [("cli", ["battery-alarm"]),
+                                        ("settings", ["battery-alarm-settings"])])
+def test_only_one_executable(builds, only, names):
+    assert build_executable.main(["--only", only]) == 0
+    assert [c[c.index("--name") + 1] for c in builds] == names
+
+
+def test_window_executable_has_no_console_only_on_windows(builds, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    build_executable.main([])
+    assert "--noconsole" not in builds[0]                    # the CLI keeps its console
+    assert "--noconsole" in builds[1]
+    builds.clear()
+    monkeypatch.setattr(sys, "platform", "linux")
+    build_executable.main([])
+    assert "--noconsole" not in builds[0] and "--noconsole" not in builds[1]
+
+
+def test_no_console_flag_applies_to_the_cli_executable(builds):
+    build_executable.main(["--no-console", "--only", "cli"])
+    assert "--noconsole" in builds[0]
+
+
+def test_a_failed_first_build_stops_the_second(monkeypatch):
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    ran = []
+    monkeypatch.setattr(subprocess, "run",
+                        lambda cmd, cwd=None: ran.append(cmd) or mock.Mock(returncode=3))
+    assert build_executable.main([]) == 3 and len(ran) == 1
+
+
+def test_building_the_window_without_tkinter_explains_how_to_fix_it(monkeypatch, capsys):
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name: None if name == "tkinter" else object())
+    assert build_executable.main([]) == 2
+    err = capsys.readouterr().err
+    assert "sudo apt install python3-tk" in err and "--only cli" in err
+
+
+def test_the_command_line_build_does_not_need_tkinter(monkeypatch, builds):
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name: None if name == "tkinter" else object())
+    assert build_executable.main(["--only", "cli"]) == 0

@@ -113,3 +113,12 @@ class InstanceLock:
 
     def __exit__(self, *exc) -> None:
         self.release()
+
+
+def running_monitor_pid(path: str | Path) -> int | None:
+    """Process id of the monitor holding the lock file, or None (used by the
+    settings window to show whether a monitor is running)."""
+    pid = InstanceLock(path)._read_pid()
+    if pid is not None and _is_battery_alarm_process(pid):
+        return pid
+    return None

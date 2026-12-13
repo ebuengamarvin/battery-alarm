@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import configparser
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -158,3 +159,59 @@ def load_settings(config_path: str | Path | None = None,
         if value is not None:
             values[name] = _check_value(name, value, "command line")
     return _build(values)
+
+
+def settings_from_values(values: Mapping[str, Any],
+                         source: str = "settings") -> Settings:
+    """Validate a dict of setting names -> values and build Settings.
+
+    Same rules as the config file and command line. Names are the config-file
+    names (low_threshold, ..., snooze_minutes). Raises ConfigError.
+    """
+    return _build({name: _check_value(name, value, source)
+                   for name, value in values.items()})
+
+
+_FILE_ORDER = ("low_threshold", "rearm_above", "high_threshold", "rearm_below",
+               "check_interval", "repeat_seconds", "snooze_minutes", "volume")
+
+
+def _number_text(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else f"{value:g}"
+
+
+def dump_settings(settings: Settings) -> str:
+    """The text of a config file holding exactly these settings."""
+    values = {
+        "low_threshold": settings.low_threshold,
+        "rearm_above": settings.rearm_above,
+        "high_threshold": settings.high_threshold,
+        "rearm_below": settings.rearm_below,
+        "check_interval": settings.check_interval,
+        "repeat_seconds": settings.repeat_seconds,
+        "snooze_minutes": settings.snooze_minutes,
+        "volume": settings.volume,
+    }
+    lines = [
+        "# Battery Alarm settings.",
+        "# Written by the Battery Alarm settings window. You can also edit this",
+        "# file by hand: a running monitor picks up changes within a second.",
+        "# (Comments are not kept when the settings window saves.)",
+        "",
+        f"[{SECTION}]",
+    ]
+    lines += [f"{key} = {_number_text(values[key])}" for key in _FILE_ORDER]
+    if settings.log_file:
+        lines.append(f"log_file = {settings.log_file}")
+    return "\n".join(lines) + "\n"
+
+
+def save_settings(path: str | Path, settings: Settings) -> Path:
+    """Write the settings file atomically (a running monitor never sees a
+    half-written file). Raises OSError if the file cannot be written."""
+    path = Path(path).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(dump_settings(settings), encoding="utf-8")
+    os.replace(temp, path)
+    return path

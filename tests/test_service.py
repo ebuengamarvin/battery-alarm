@@ -9,8 +9,8 @@ import pytest
 from battery_alarm import service
 from battery_alarm.service import (
     default_path, default_script, default_target, launch_command, main,
-    next_steps, render, render_autostart_desktop, render_launchd_plist,
-    render_systemd_unit, render_windows_task_xml, windowless,
+    next_steps, render, render_autostart_desktop, render_launcher_desktop,
+    render_launchd_plist, render_systemd_unit, render_windows_task_xml, windowless,
 )
 
 NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
@@ -164,6 +164,8 @@ def test_default_paths(tmp_path):
     assert default_path("autostart", tmp_path) == tmp_path / ".config/autostart/battery-alarm.desktop"
     assert default_path("launchd", tmp_path) == tmp_path / "Library/LaunchAgents/com.batteryalarm.monitor.plist"
     assert default_path("windows", tmp_path) == tmp_path / ".battery_alarm/battery-alarm-task.xml"
+    assert default_path("launcher", tmp_path) == (
+        tmp_path / ".local/share/applications/battery-alarm-settings.desktop")
 
 
 def test_next_steps_mention_the_right_tools(tmp_path):
@@ -254,3 +256,36 @@ def test_bad_arguments_exit_2():
     assert exc.value.code == 2
     with pytest.raises(SystemExit):
         main(["show", "--target", "cron"])
+
+
+# ------------------------------------------------ settings-window launcher
+def test_launcher_runs_the_settings_window_not_the_monitor():
+    assert launch_command("launcher", "/v/bin/python", "/p/run_battery_alarm.py", False) == [
+        "/v/bin/python", "/p/run_battery_alarm.py", "settings"]
+    assert launch_command("launcher", "/opt/battery-alarm", None, True) == [
+        "/opt/battery-alarm", "settings"]
+    assert launch_command("systemd", "/v/bin/python", "/p/r.py", False)[-1] == "monitor"
+
+
+def test_launcher_menu_entry():
+    entry = parse_unit(render_launcher_desktop(CMD + ["--config", "/x/c.ini"]))["Desktop Entry"]
+    assert entry["Name"] == "Battery Alarm Settings"
+    assert entry["Terminal"] == "false" and entry["Type"] == "Application"
+    assert "Settings" in entry["Categories"] and entry["Icon"] == "battery"
+    assert entry["Exec"].endswith("--config /x/c.ini")
+    assert render("launcher", CMD) == render_launcher_desktop(CMD)
+
+
+def test_launcher_quotes_paths_with_spaces():
+    entry = parse_unit(render_launcher_desktop(SPACED))["Desktop Entry"]
+    assert entry["Exec"].startswith('"/home/my name/venv/bin/python" ')
+
+
+def test_launcher_install_and_next_steps(tmp_path, capsys):
+    assert main(["install", "--target", "launcher"], home=tmp_path) == 0
+    path = tmp_path / ".local/share/applications/battery-alarm-settings.desktop"
+    text = path.read_text()
+    assert "Exec=" in text and text.rstrip().endswith("StartupNotify=true")
+    out = capsys.readouterr().out
+    assert "application menu" in out and "python -m battery_alarm.gui" in out
+    assert "settings" in "\n".join(next_steps("launcher", path))

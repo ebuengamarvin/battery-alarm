@@ -15,10 +15,14 @@ run `python -m battery_alarm.snooze` from another one.
 
 Phase 6: only one monitor runs at a time (lock file), and after the computer
 wakes from sleep the battery is checked at once.
+
+Settings window: a running monitor watches the settings file and applies a
+valid change within about a second (an invalid one is logged and ignored).
 """
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import functools
 import logging
 import logging.handlers
@@ -94,15 +98,38 @@ def stop_reason(previous: AlarmState, status: BatteryStatus,
     return f"battery dropped below {settings.high_threshold:g}%"
 
 
-def build_alarm(settings: Settings) -> RepeatingAlarm:
-    """The real alarm, configured with the user's volume, interval, thresholds."""
-    return RepeatingAlarm(
+def _alarm_outputs(settings: Settings) -> dict:
+    return dict(
         sound_fn=functools.partial(play_sound, volume=settings.volume),
         notify_fn=functools.partial(send_notification,
                                     low=settings.low_threshold,
                                     high=settings.high_threshold),
         repeat_seconds=settings.repeat_seconds,
         notify_repeat_seconds=config.NOTIFICATION_REPEAT_SECONDS)
+
+
+def build_alarm(settings: Settings) -> RepeatingAlarm:
+    """The real alarm, configured with the user's volume, interval, thresholds."""
+    return RepeatingAlarm(**_alarm_outputs(settings))
+
+
+def configure_alarm(alarm: Alarm, settings: Settings) -> None:
+    """Apply new settings to a running real alarm (other alarm types: no-op)."""
+    if isinstance(alarm, RepeatingAlarm):
+        alarm.reconfigure(**_alarm_outputs(settings))
+
+
+def describe_changes(old: Settings, new: Settings) -> str:
+    """e.g. "low_threshold 30 -> 25, volume 100 -> 60" (empty if no change)."""
+    parts = []
+    for field in dataclasses.fields(Settings):
+        before, after = getattr(old, field.name), getattr(new, field.name)
+        if before != after:
+            def show(value):
+                numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+                return f"{value:g}" if numeric else str(value)
+            parts.append(f"{field.name} {show(before)} -> {show(after)}")
+    return ", ".join(parts)
 
 
 # --------------------------------------------------------------------------
@@ -197,10 +224,15 @@ class Monitor:
                  settings: Settings | None = None,
                  control_file: str | Path | None = None,
                  clock: Callable[[], float] = time.monotonic,
-                 wall_clock: Callable[[], float] = time.time) -> None:
+                 wall_clock: Callable[[], float] = time.time,
+                 settings_loader: Callable[[], Settings] | None = None,
+                 watch_file: str | Path | None = None,
+                 on_settings_changed: Callable[[Settings], None] | None = None
+                 ) -> None:
         self._settings = settings or Settings()
         self._alarm = alarm
         self._read = read_fn
+        self._interval_fixed = interval_seconds is not None
         self._interval = (self._settings.check_interval
                           if interval_seconds is None else interval_seconds)
         if self._interval <= 0:
@@ -209,6 +241,10 @@ class Monitor:
         self._control_file = Path(control_file) if control_file else None
         self._clock = clock
         self._wall = wall_clock
+        self._settings_loader = settings_loader
+        self._watch_file = Path(watch_file) if watch_file else None
+        self._on_settings_changed = on_settings_changed
+        self._watch_stamp = self._file_stamp()
         self._commands: queue.SimpleQueue[Command] = queue.SimpleQueue()
         self._read_failing = False
         self._snooze_until: float | None = None
@@ -277,8 +313,60 @@ class Monitor:
         self._snooze_until = None
         self._snoozed_state = None
 
+    # -- live settings -------------------------------------------------------
+    def _file_stamp(self) -> tuple[int, int] | None:
+        if self._watch_file is None:
+            return None
+        try:
+            info = self._watch_file.stat()
+        except OSError:
+            return None
+        return (info.st_mtime_ns, info.st_size)
+
+    def reload_settings(self) -> bool:
+        """Re-read the settings. True if they changed and were applied.
+
+        An invalid file is logged and ignored: the monitor keeps running with
+        the settings it already has.
+        """
+        if self._settings_loader is None:
+            return False
+        try:
+            new = self._settings_loader()
+        except ConfigError as exc:
+            logger.error("settings not reloaded, keeping the current ones: %s", exc)
+            return False
+        except Exception:  # noqa: BLE001 - never stop monitoring over this
+            logger.exception("settings not reloaded")
+            return False
+        old = self._settings
+        if new == old:
+            return False
+        self._settings = new
+        if not self._interval_fixed:
+            self._interval = new.check_interval
+        if self._on_settings_changed is not None:
+            try:
+                self._on_settings_changed(new)
+            except Exception:  # noqa: BLE001
+                logger.exception("could not apply the new alarm settings")
+        note = " (log_file changes need a restart)" if old.log_file != new.log_file else ""
+        logger.info("settings reloaded: %s%s", describe_changes(old, new), note)
+        return True
+
+    def _check_settings_file(self) -> None:
+        if self._watch_file is None or self._settings_loader is None:
+            return
+        stamp = self._file_stamp()
+        if stamp == self._watch_stamp:
+            return
+        self._watch_stamp = stamp
+        if self.reload_settings():
+            self.check_once()        # show the effect straight away
+
     def tick(self) -> None:
         """Run between checks: handle requests and an expired snooze."""
+        self._check_settings_file()
         if self._control_file is not None:
             command = read_command(self._control_file)
             if command is not None:
@@ -549,14 +637,15 @@ def main(argv: list[str] | None = None, alarm: Alarm | None = None,
             print(f"error: {exc}", file=sys.stderr)
             return 2
 
+    overrides = {
+        "low_threshold": args.low, "rearm_above": args.rearm_above,
+        "high_threshold": args.high, "rearm_below": args.rearm_below,
+        "check_interval": args.interval, "repeat_seconds": args.repeat,
+        "snooze_minutes": args.snooze_minutes, "volume": args.volume,
+        "log_file": args.log_file,
+    }
     try:
-        settings = load_settings(args.config, {
-            "low_threshold": args.low, "rearm_above": args.rearm_above,
-            "high_threshold": args.high, "rearm_below": args.rearm_below,
-            "check_interval": args.interval, "repeat_seconds": args.repeat,
-            "snooze_minutes": args.snooze_minutes, "volume": args.volume,
-            "log_file": args.log_file,
-        })
+        settings = load_settings(args.config, overrides)
     except ConfigError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
@@ -596,9 +685,13 @@ def main(argv: list[str] | None = None, alarm: Alarm | None = None,
         if log_path:
             logger.info("logging to %s", log_path)
         clear_command(control_file)   # drop a request left from an earlier run
-        monitor = Monitor(alarm if alarm is not None else build_alarm(settings),
-                          read_fn=read_fn, settings=settings,
-                          control_file=control_file)
+        the_alarm = alarm if alarm is not None else build_alarm(settings)
+        monitor = Monitor(
+            the_alarm, read_fn=read_fn, settings=settings,
+            control_file=control_file,
+            settings_loader=lambda: load_settings(args.config, overrides),
+            watch_file=Path(args.config or config.CONFIG_FILE).expanduser(),
+            on_settings_changed=lambda new: configure_alarm(the_alarm, new))
         previous_handlers = _install_signal_handlers(monitor)
         if sys.stdin is not None and sys.stdin.isatty():
             start_keyboard_thread(monitor.submit)

@@ -7,7 +7,9 @@ import pytest
 
 from battery_alarm import config
 from battery_alarm.battery import BatteryStatus
-from battery_alarm.instance import AlreadyRunning, InstanceLock, looks_like_battery_alarm
+from battery_alarm.instance import (
+    AlreadyRunning, InstanceLock, looks_like_battery_alarm, running_monitor_pid,
+)
 from battery_alarm.monitor import main
 from unittest import mock
 
@@ -207,3 +209,22 @@ def test_unwritable_lock_location_warns_but_still_runs(tmp_path, monkeypatch, ca
                 alarm=mock_alarm(), read_fn=read_fn)
     assert code == 0
     assert "cannot write the lock file" in capsys.readouterr().err
+
+
+# ----------------------------------------- "is a monitor running?" (settings window)
+def test_running_monitor_pid_finds_a_live_monitor(tmp_path, other_monitor):
+    path = tmp_path / "m.pid"
+    path.write_text(str(other_monitor.pid))
+    assert running_monitor_pid(path) == other_monitor.pid
+
+
+def test_running_monitor_pid_ignores_everything_else(tmp_path, unrelated_process):
+    path = tmp_path / "m.pid"
+    assert running_monitor_pid(path) is None                 # no file
+    path.write_text("garbage")
+    assert running_monitor_pid(path) is None                 # unreadable
+    path.write_text(str(dead_pid()))
+    assert running_monitor_pid(path) is None                 # process gone
+    path.write_text(str(unrelated_process.pid))
+    assert running_monitor_pid(path) is None                 # some other program
+    assert path.read_text() == str(unrelated_process.pid)    # and it never touches the file

@@ -14,6 +14,7 @@ Targets:
     autostart  Linux, desktop autostart entry (simplest; runs inside your session)
     launchd    macOS, LaunchAgent
     windows    Windows, Task Scheduler task (XML, so battery power is allowed)
+    launcher   Linux, an application-menu entry that opens the settings window
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ import sys
 from pathlib import Path, PureWindowsPath
 from xml.sax.saxutils import escape
 
-TARGETS = ("systemd", "autostart", "launchd", "windows")
+TARGETS = ("systemd", "autostart", "launchd", "windows", "launcher")
 LABEL = "com.batteryalarm.monitor"
 SERVICE_NAME = "battery-alarm"
 TASK_NAME = "BatteryAlarm"
@@ -65,7 +66,8 @@ def launch_command(target: str, executable: str | None = None,
         if target == "windows":
             executable = windowless(executable)
         base = [executable, script or default_script()]
-    return [*base, "monitor", *extra_args]
+    action = "settings" if target == "launcher" else "monitor"
+    return [*base, action, *extra_args]
 
 
 # ---------------------------------------------------------- quoting
@@ -122,6 +124,21 @@ Comment=Low and high battery alerts
 Exec={exec_line}
 Terminal=false
 X-GNOME-Autostart-enabled=true
+"""
+
+
+def render_launcher_desktop(command: list[str]) -> str:
+    """Application-menu entry that opens the settings window."""
+    exec_line = " ".join(_desktop_quote(part) for part in command)
+    return f"""[Desktop Entry]
+Type=Application
+Name=Battery Alarm Settings
+Comment=Set when the low and full battery alarms ring
+Exec={exec_line}
+Terminal=false
+Icon=battery
+Categories=Utility;Settings;
+StartupNotify=true
 """
 
 
@@ -203,6 +220,8 @@ def render(target: str, command: list[str], log_path: str = "",
         return render_launchd_plist(command, log_path)
     if target == "windows":
         return render_windows_task_xml(command, user)
+    if target == "launcher":
+        return render_launcher_desktop(command)
     raise ValueError(f"unknown target '{target}'")
 
 
@@ -214,6 +233,8 @@ def default_path(target: str, home: Path | None = None) -> Path:
         "autostart": home / ".config" / "autostart" / f"{SERVICE_NAME}.desktop",
         "launchd": home / "Library" / "LaunchAgents" / f"{LABEL}.plist",
         "windows": home / ".battery_alarm" / "battery-alarm-task.xml",
+        "launcher": home / ".local" / "share" / "applications"
+                    / f"{SERVICE_NAME}-settings.desktop",
     }[target]
 
 
@@ -228,6 +249,14 @@ def next_steps(target: str, path: Path) -> list[str]:
             f"journalctl --user -u {SERVICE_NAME}.service -f",
             "# stop and remove:",
             f"systemctl --user disable --now {SERVICE_NAME}.service",
+            f"rm {path}",
+        ]
+    if target == "launcher":
+        return [
+            '# "Battery Alarm Settings" now appears in your application menu',
+            "# (log out and in if it does not show up). To open it right now:",
+            "python -m battery_alarm.gui",
+            "# to remove: delete the file",
             f"rm {path}",
         ]
     if target == "autostart":

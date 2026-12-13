@@ -310,6 +310,28 @@ class RepeatingAlarm:
     def kind(self) -> AlarmKind | None:
         return self._kind if self.is_running else None
 
+    def reconfigure(self,
+                    sound_fn: Callable[[AlarmKind], None] | None = None,
+                    notify_fn: Callable[[AlarmKind], None] | None = None,
+                    repeat_seconds: float | None = None,
+                    notify_repeat_seconds: float | None = None) -> None:
+        """Change sound, notification or timing, even while ringing.
+
+        Takes effect at the next sound/notification. Arguments left as None
+        keep their current value. ValueError if an interval is not positive.
+        """
+        if ((repeat_seconds is not None and repeat_seconds <= 0)
+                or (notify_repeat_seconds is not None and notify_repeat_seconds <= 0)):
+            raise ValueError("repeat intervals must be greater than 0")
+        if sound_fn is not None:
+            self._sound_fn = sound_fn
+        if notify_fn is not None:
+            self._notify_fn = notify_fn
+        if repeat_seconds is not None:
+            self._repeat = repeat_seconds
+        if notify_repeat_seconds is not None:
+            self._notify_repeat = notify_repeat_seconds
+
     def start(self, kind: AlarmKind) -> None:
         with self._lock:
             if self.is_running and self._kind is kind:

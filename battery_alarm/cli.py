@@ -1,6 +1,7 @@
 """Single entry point: `battery-alarm [command] [options]`.
 
     monitor    the real program (default when no command is given)
+    settings   open the settings window (alarm levels, volume, timing)
     snooze     snooze / un-snooze a running monitor
     read       print the battery status (Phase 1 reader)
     simulate   run fake readings through the decision logic
@@ -15,7 +16,8 @@ from __future__ import annotations
 import sys
 from typing import Callable
 
-COMMANDS = ("monitor", "snooze", "read", "simulate", "trigger", "service", "build")
+COMMANDS = ("monitor", "settings", "snooze", "read", "simulate", "trigger",
+            "service", "build")
 
 HELP = __doc__
 
@@ -25,6 +27,9 @@ def _load(name: str) -> Callable[..., int]:
     if name == "monitor":
         from . import monitor
         return monitor.main
+    if name == "settings":
+        from . import gui
+        return gui.main
     if name == "snooze":
         from . import snooze
         return snooze.main

@@ -7,7 +7,8 @@ charged high enough that you should unplug. Everything runs on the standard
 library plus `psutil`.
 
 **Contents:** [What it does](#what-it-does) · [Quick start](#quick-start) ·
-[Usage](#usage) · [Configuration](#configuration) · [Snooze](#snooze) ·
+[Usage](#usage) · [Settings window](#settings-window) ·
+[Configuration](#configuration) · [Snooze](#snooze) ·
 [Background and startup](#running-in-the-background-and-at-startup) ·
 [Executable](#standalone-executable-optional) · [Tests](#tests) ·
 [Final tests on a real laptop](#final-tests-on-a-real-laptop) ·
@@ -27,6 +28,9 @@ library plus `psutil`.
 The two alarms use different messages and sounds. Only one can be active at a
 time (one needs the charger unplugged, the other plugged in).
 
+- **Settings window:** set the low and the full-battery percentages (and
+  volume, timing, snooze) with sliders, see the zones, test the alarms, and
+  save. A running monitor applies the change within a second.
 - **Snooze** silences a ringing alarm for a while (default 5 minutes) and
   resumes it if the problem persists.
 - **Sleep-aware:** after the laptop wakes up, the battery is checked straight
@@ -54,7 +58,7 @@ Open a terminal (Ctrl+Alt+T).
 **2. Install system packages**
 
     sudo apt update
-    sudo apt install -y python3-venv python3-pip unzip
+    sudo apt install -y python3-venv python3-pip python3-tk unzip
 
 **3. Unzip the project**
 
@@ -78,8 +82,10 @@ folder). Your prompt starts with `(.venv)` when it is active.
 
     pytest -v
 
-Expected: `488 passed` (about 7 seconds). The tests never make a sound and never
-touch your real `~/.battery_alarm` folder.
+Expected: `636 passed` (about 9 seconds). The tests never make a sound and never
+touch your real `~/.battery_alarm` folder. The 42 window tests need a desktop
+session. Over SSH or on a headless machine 38 of them are skipped instead and
+you see `598 passed, 38 skipped` (the other 4 do not need a screen).
 
 **7. Try it without draining the battery** (turn the volume up)
 
@@ -88,7 +94,11 @@ touch your real `~/.battery_alarm` folder.
 You should see the low alarm start at 30, ring through 28, and stop when the
 charger is plugged in (`28c` = 28% and charging).
 
-**8. Run it for real**
+**8. Open the settings window** and choose your own percentages
+
+    python -m battery_alarm.gui
+
+**9. Run it for real**
 
     python -m battery_alarm.monitor
 
@@ -122,6 +132,7 @@ The entry script and the executable take the command as the first word
 | Command | What it does | Module form |
 |---|---|---|
 | `monitor` | **The real program.** Watches the battery, rings the alarm | `python -m battery_alarm.monitor` |
+| `settings` | **Open the settings window** (alarm levels, volume, timing) | `python -m battery_alarm.gui` |
 | `snooze` | Snooze or un-snooze a running monitor | `python -m battery_alarm.snooze` |
 | `read` | Print battery percent and charging state (Phase 1 reader) | `python -m battery_alarm` |
 | `simulate` | Run fake readings through the decision logic (no sound) | `python -m battery_alarm.simulate 35 30 28c` |
@@ -170,6 +181,73 @@ old files). The same lines also go to the console unless `--quiet`.
     2026-12-09 14:25:02 INFO    alarm STOPPED: high (charger unplugged; battery at 83%)
     2026-12-09 15:10:00 INFO    computer was asleep for about 42 min; checking the battery now
     2026-12-09 15:30:00 INFO    monitor stopped
+
+---
+
+## Settings window
+
+A small window to choose when the alarms ring, instead of editing a file.
+
+![The settings window](docs/settings-window.png)
+
+*(Example with a simulated battery reading of 72%.)*
+
+**Open it** (needs Tkinter: `sudo apt install python3-tk` on Ubuntu/Debian; the
+Windows and macOS Python installers include it):
+
+| How | Command |
+|---|---|
+| module | `python -m battery_alarm.gui` |
+| any command style | `python run_battery_alarm.py settings`, `battery-alarm settings` |
+| packaged executable | double-click `battery-alarm-settings` |
+| Linux application menu | `python -m battery_alarm.service install --target launcher`, then look for **Battery Alarm Settings** in your menu |
+
+**What you can set**
+
+| Section | Setting | Meaning |
+|---|---|---|
+| Low battery alarm | *Ring when the battery is at or below* | the low level, 0-100% |
+| | *Buffer* | after the low alarm stops because the battery rose on its own, it stays quiet until the battery is this many points above the level (default 2, so 30% re-arms above 32%) |
+| Full battery alarm | *Ring when the battery reaches* | the full level, 0-100%, only while charging |
+| | *Buffer* | after the full alarm stops, it stays quiet until the battery is this many points below the level (default 2: 80% re-arms below 78%) |
+| Sound and timing | *Volume* | 0-100%, 0 = silent (the notification still shows) |
+| | *Repeat sound every* / *Check battery every* | seconds |
+| | *Snooze length* | minutes |
+
+**How it behaves**
+
+- The coloured bar updates as you type or drag: red = low alarm, orange and
+  yellow = buffers, green = normal, blue = full alarm. The black line is your
+  battery right now (updated every 2 seconds), and the top line says whether a
+  monitor is running.
+- Impossible values are explained in plain language and **Save stays disabled**
+  until they are fixed (for example: "The low alarm (up to 92% with its
+  buffer) overlaps the full alarm (from 83% with its buffer)").
+- **Test low alarm / Test full alarm** ring the real alarm for 4 seconds with the
+  values currently on screen (even unsaved ones), so you can hear the volume.
+- **Save** (or Ctrl+S) writes the settings file (`~/.battery_alarm/config.ini`, or
+  the file given with `--config`). **Revert** goes back to the saved file;
+  **Defaults** loads the built-in values (press Save to keep them). Closing
+  with unsaved changes asks first.
+- **A running monitor applies a saved change within about a second,** with no
+  restart: it watches the file, checks the battery again at once, and logs
+  `settings reloaded: low_threshold 30 -> 25, ...`. If the file is invalid the
+  monitor logs the problem and keeps its current settings.
+
+**Good to know**
+
+- Options given on the monitor's *command line* always win over the file. If you
+  start the monitor with `--low 20`, changing the low level in the window has no
+  effect on it. Start the monitor without those options (the files made by
+  `service install` have none unless you add them).
+- The window and the monitor must use the same file. If your monitor runs with
+  `--config FILE`, open the window with the same `--config FILE`.
+- `log_file` is read only at start-up; a changed log file needs a restart.
+- Saving rewrites the whole file, so any comments you added by hand are lost.
+  (A file with mistakes is not used: the window shows the defaults and tells
+  you what was wrong; Save replaces the file.)
+- The window and the monitor are separate programs. You can leave the window
+  closed; the monitor works on its own.
 
 ---
 
@@ -395,61 +473,84 @@ Not persistent across reboots or logouts, but fine for a try-out:
 
 ---
 
-## Standalone executable (optional)
+## Standalone executables (optional)
 
-This builds one file that runs without Python installed. It uses
-**PyInstaller**, a third-party tool. It is a build-time tool only: it is **not**
-in `requirements.txt`, nothing in the program imports it, and you only need it
-if you want the executable. (Your rule was standard library plus `psutil`
-unless approved; skip this section if you would rather not use PyInstaller.)
+This builds files that run without Python installed. It uses **PyInstaller**, a
+third-party tool. It is a build-time tool only: it is **not** in
+`requirements.txt`, nothing in the program imports it, and you only need it if
+you want the executables. (Your rule was standard library plus `psutil` unless
+approved; skip this section if you would rather not use PyInstaller.)
 
+    sudo apt install python3-tk         # Linux only: the window needs Tkinter to be packaged
     pip install pyinstaller
-    python -m battery_alarm.build_executable            # add --no-console on Windows
-    dist/battery-alarm --help                           # dist\battery-alarm.exe on Windows
+    python -m battery_alarm.build_executable            # builds both
+    python -m battery_alarm.build_executable --only settings    # or --only cli
 
-The executable takes the same commands as the entry script:
+You get two files in `dist/` (`.exe` on Windows):
+
+| File | What it is |
+|---|---|
+| `battery-alarm` | every command: `monitor`, `settings`, `snooze`, `read`, `simulate`, `trigger`, `service`, `build` |
+| `battery-alarm-settings` | opens the settings window directly; double-click it. On Windows it has no console window |
+
+Examples:
 
     dist/battery-alarm monitor --interval 20
-    dist/battery-alarm snooze --minutes 10
-    dist/battery-alarm service install      # writes a startup file that runs the executable itself
+    dist/battery-alarm settings
+    dist/battery-alarm-settings --config ~/my.ini
+    dist/battery-alarm service install                   # startup file that runs the executable itself
+    dist/battery-alarm service install --target launcher # menu entry for the settings window
 
-What was verified (Linux x86-64, built in a clean environment): it builds
-(about 8.5 MB), every command starts, `monitor --simulate` writes the correct
-log, configuration errors exit with code 2, `snooze` reports no monitor, and
-`service show` points at the executable. This testing found and fixed one bug
-(`read` crashed in the packaged build). **Not verified:** macOS and Windows
-builds, and desktop notifications from the packaged build.
+What was verified (Linux x86-64, built in a clean environment, each about 13 MB):
 
-An executable only runs on the OS and CPU type it was built on. On Linux it
-also needs a glibc at least as new as the build machine's, so build on the
-oldest machine you want to support. `build/`, `dist/` and `*.spec` are in
+- both build, and all eight commands of `battery-alarm` start;
+- `battery-alarm-settings` opens a real window (found with `xdotool` on a
+  virtual screen), renders correctly, and Ctrl+S writes the settings file;
+- a packaged `monitor` picked up a settings file saved while it was running in
+  under a second (the log shows `settings reloaded` and `alarm STARTED` at the
+  same moment).
+
+**Not verified:** double-clicking on a real desktop, and macOS and Windows
+builds. An executable only runs on the OS and CPU type it was built on; on
+Linux it also needs a glibc at least as new as the build machine's, so build on
+the oldest machine you want to support. `build/`, `dist/` and `*.spec` are in
 `.gitignore`.
 
 ---
 
 ## Tests
 
-    pytest -v                                        # everything: 488 tests, about 7 s
+    pytest -v                                        # everything: 636 tests, about 9 s
     pytest tests/test_decision.py -v                 # one file
     pytest -k "wake or snooze" -v                    # by keyword
+
+The 42 tests in `test_gui.py` open the real settings window (hidden, never
+shown) and need a desktop session. Without one (SSH, a server) 38 of them are
+skipped automatically and you see `598 passed, 38 skipped` (the other 4 do not
+need a screen). On a headless machine you can still run them with
+`sudo apt install xvfb` and `xvfb-run -a pytest`.
 
 | File | Tests | What it covers |
 |---|---|---|
 | `test_battery.py` | 10 | reading psutil: normal, charging, no battery, unknown plug state |
 | `test_decision.py` | 71 | the alarm rules: table-driven edge cases (exactly 30, 29, 31, 32, 33, 79/80/81, charger events, flapping) |
 | `test_simulate.py` | 13 | the fake-reading helper |
-| `test_alarm.py` | 54 | per-OS notification/sound commands, volume, fallbacks, the repeating alarm thread |
+| `test_alarm.py` | 54 | per-OS notification/sound commands, volume, fallbacks, the repeating alarm thread, Ctrl+C during start |
 | `test_controller.py` | 18 | decision + mocked alarm: the exact `start`/`stop` calls |
 | `test_trigger.py` | 10 | ringing the alarm for a fake value |
 | `test_monitor.py` | 40 | the loop step by step (`35 -> 30 -> 28 -> plugged in -> 31 -> 33`), logging, read failures, Ctrl+C and SIGTERM on a real process |
 | `test_snooze.py` | 33 | snooze expires and resumes; cancelled by the charger; request files; a real monitor process + the real `snooze` command |
 | `test_control.py` | 55 | request file, keyboard parsing, the snooze command |
 | `test_settings.py` | 61 | config file/CLI precedence and about 40 invalid-config cases |
-| `test_instance.py` | 28 | single-instance lock, stale and reused process ids, through `main()` |
+| `test_settings_save.py` | 19 | writing the settings file: exact text, round trips, atomic save, failed save keeps the old file |
+| `test_settings_form.py` | 44 | the window's logic: buffers to levels, every field's error message, overlapping zones, the zone bar, the summary |
+| `test_reload.py` | 24 | live reload: a saved change is applied and checked at once, bad files are ignored, the alarm is reconfigured while ringing, threads end to end |
+| `test_gui.py` | 42 | the real window: loading, editing, errors blocking Save, saving, test buttons, drawing, closing with unsaved changes, polling |
+| `test_instance.py` | 30 | single-instance lock, stale and reused process ids, "is a monitor running?" |
 | `test_wake.py` | 26 | sleep/idle/wake with a simulated suspend: drained while asleep, charger plugged during sleep, snooze across sleep, no false wake-ups |
 | `test_scenarios.py` | 8 | a whole drain-and-charge day (exact events), 10,000 idle checks, long unreadable battery |
-| `test_service.py` | 36 | generated systemd/autostart/launchd/Windows files parse and quote correctly |
-| `test_packaging.py` | 25 | command dispatcher, entry script, executable build command, running with no console |
+| `test_service.py` | 40 | generated systemd/autostart/launchd/Windows/launcher files parse and quote correctly |
+| `test_packaging.py` | 38 | command dispatcher, entry scripts, the two-executable build, running with no console |
 
 `tests/conftest.py` redirects the config, control, lock and log files to a
 temporary folder, so tests never read or change your real `~/.battery_alarm`.
@@ -509,6 +610,18 @@ Charging while asleep is much faster than draining while asleep, which is why
 B4 uses the high alarm. Linux and macOS: the clock stops during sleep; Windows
 counts it. The monitor handles both.
 
+### Test C: the settings window
+
+| Step | Do | Expect |
+|---|---|---|
+| C1 | with the monitor running (`tail -f` the log), open the window: `python -m battery_alarm.gui` | the top line says `Monitor: running (PID ...)` and shows your real battery percentage; the black line on the bar matches it |
+| C2 | drag *Ring when the battery is at or below* to just **above** your current percentage, press **Save** | within a second the log shows `settings reloaded: low_threshold ...` and, if you are on battery, `alarm STARTED: low`; sound and notification |
+| C3 | set the level back below your percentage, Save | `settings reloaded` again and `alarm STOPPED: low (battery rose above ...)` |
+| C4 | type `abc` in a field, then set low above full | red explanation, **Save** and the test buttons greyed out; nothing is written |
+| C5 | press **Test low alarm** and **Test full alarm** | each rings for about 4 seconds with a different sound; the volume slider changes how loud |
+| C6 | change something, press **Close** | it asks whether to save |
+| C7 | stop the monitor, change a value, Save | the message says the monitor is not running and the values are used when it starts |
+
 Also test it as a background service (see the OS section above): reboot or
 log out and in, confirm it started on its own (`python -m battery_alarm.snooze --cancel --wait 1`
 exits 0), then repeat A1-A2.
@@ -523,6 +636,7 @@ table you can fill in:
 | B2 | | | | |
 | B3 | | | | |
 | B4 | | | | |
+| C1-C7 settings window | | | | |
 | Service starts at login | | | | |
 
 ---
@@ -552,6 +666,12 @@ table you can fill in:
 | Nothing in the log file | Check the path on the `logging to ...` line. Default: `~/.battery_alarm/battery_alarm.log`. |
 | No `asleep` line after waking | It appears only if the stall was longer than 10 s beyond the normal step. Run with `--verbose` and compare reading timestamps around the sleep. |
 | `build` says PyInstaller is not installed | `pip install pyinstaller` (build-time only). |
+| `The settings window needs Tkinter` | `sudo apt install python3-tk` (Ubuntu/Debian). Your existing venv picks it up without being recreated. |
+| `Cannot open a window` | There is no desktop session (for example over SSH). Run it on the laptop itself. |
+| Building says Tkinter is missing | `sudo apt install python3-tk`, or build only the command-line executable with `--only cli`. |
+| Saved in the window but the monitor did not change | (1) the monitor is not running (the top line says so); (2) it was started with command-line options, which win over the file; (3) the values were invalid: look for `settings not reloaded` in the log. |
+| The window says the settings file has a problem | A hand edit has a mistake; the message names it. Fix the file, or press Save to replace it with the values shown. |
+| The test buttons are silent | Volume may be 0, or the OS sound tools are missing; see "No sound on Linux". The notification still appears. |
 
 ---
 
@@ -600,7 +720,17 @@ table you can fill in:
   `monitor stopped` line is logged; the stale lock file is detected on the next
   start.
 
-**Standalone executable**
+**Settings window**
+
+- Built with Tkinter, so it looks like a plain native-style window and, on
+  Linux, a bit dated. Only checked on a virtual Linux screen (and its
+  screenshots); not yet seen on a real desktop, on macOS or on Windows.
+- Linux needs `python3-tk` installed separately.
+- It edits one settings file. Options on the monitor's command line win over it,
+  and a changed `log_file` needs a restart.
+- Saving drops hand-written comments from the settings file.
+
+**Standalone executables**
 
 - Built and checked on Linux only; each OS needs its own build.
 
@@ -612,8 +742,11 @@ table you can fill in:
     ├── .gitignore
     ├── requirements.txt         psutil (and pytest for the tests)
     ├── README.md
-    ├── config.example.ini       copy to ~/.battery_alarm/config.ini
-    ├── run_battery_alarm.py     entry script for services and the executable
+    ├── config.example.ini       copy to ~/.battery_alarm/config.ini (or use the window)
+    ├── docs/
+    │   └── settings-window.png  screenshot used in this README
+    ├── run_battery_alarm.py     entry script for services and the command-line executable
+    ├── run_settings.py          entry script for the settings-window executable
     ├── battery_alarm/
     │   ├── __init__.py
     │   ├── __main__.py          `python -m battery_alarm`: the Phase 1 reader
@@ -625,19 +758,22 @@ table you can fill in:
     │   ├── alarm.py             Phase 3: notification + repeating sound, per OS
     │   ├── controller.py        Phase 3: state change -> alarm start/stop
     │   ├── trigger.py           Phase 3: ring the real alarm for a fake value
-    │   ├── monitor.py           Phase 4-6: the main loop, logging, shutdown, snooze, wake
-    │   ├── settings.py          Phase 5: defaults < config file < command line, validated
+    │   ├── monitor.py           Phase 4-7: main loop, logging, shutdown, snooze, wake, live reload
+    │   ├── settings.py          Phase 5/7: defaults < config file < command line; validate, save
+    │   ├── settings_form.py     Phase 7: the settings window's logic (no GUI code)
+    │   ├── gui.py               Phase 7: the settings window (Tkinter)
     │   ├── control.py           Phase 5: snooze requests (keyboard + request file)
     │   ├── snooze.py            Phase 5: the snooze command
-    │   ├── instance.py          Phase 6: single-instance lock
+    │   ├── instance.py          Phase 6: single-instance lock, "is a monitor running?"
     │   ├── cli.py               Phase 6: one entry point with commands
-    │   ├── service.py           Phase 6: generate start-at-login files
-    │   └── build_executable.py  Phase 6: optional PyInstaller build
-    └── tests/                   15 files, 488 tests (see Tests)
+    │   ├── service.py           Phase 6/7: generate start-at-login and menu files
+    │   └── build_executable.py  Phase 6/7: optional PyInstaller build (two executables)
+    └── tests/                   19 files, 636 tests (see Tests)
 
 Design rule kept throughout: battery reading, alarm output and decision logic
 are separate modules, each testable alone, and no threshold is hardcoded in
-logic.
+logic. The settings window follows it too: all its rules live in
+`settings_form.py` and `settings.py`; `gui.py` only draws and wires widgets.
 
 ---
 
@@ -664,6 +800,13 @@ logic.
 | 17 | Windows startup | Task Scheduler from generated XML, because plain `schtasks /SC ONLOGON` stops on battery power and has a 72-hour limit |
 | 18 | Executable | PyInstaller, optional, build-time only, kept out of `requirements.txt` (needs your approval to adopt) |
 | 19 | `python -m battery_alarm` | Stays the Phase 1 reader so your earlier steps still work; the program is `python -m battery_alarm.monitor` or the `monitor` command |
+| 20 | How to build the settings UI | A desktop window with **Tkinter** (part of Python, so no new dependency). A browser page would need no install but is clumsier to launch and package; third-party toolkits would break the "standard library plus psutil" rule |
+| 21 | How a saved change reaches the monitor | The monitor watches the settings file and applies a valid change within about a second. No restart, no extra channel; hand edits work the same way |
+| 22 | Invalid or half-written files while running | Logged once and ignored; the monitor keeps its current settings |
+| 23 | Buffers in the window | Shown as one "buffer" number per alarm instead of separate re-arm levels (30% + 2 = re-arms above 32%). Stored in the file as the same four levels as before |
+| 24 | Command-line options vs the window | Command-line options win; the window cannot change them. Documented, and the generated startup files carry none by default |
+| 25 | Executables | Two: `battery-alarm` (all commands) and `battery-alarm-settings` (opens the window; no console on Windows) |
+| 26 | Not included | Switches to turn the low or the full alarm off completely. Setting the full level to 100 comes close; say if you want real on/off switches |
 
 ---
 
@@ -676,7 +819,8 @@ logic.
 | 3 | Desktop notification + repeating sound, non-blocking | Approved |
 | 4 | Main monitoring loop, Ctrl+C shutdown, file logging | Approved |
 | 5 | Snooze, configurable thresholds/volume, config validation | Approved |
-| 6 | Background running, startup per OS, packaging, final tests | **Built, awaiting your approval** (real-laptop final tests pending) |
+| 6 | Background running, startup per OS, packaging, final tests | Approved (real-laptop final tests pending) |
+| 7 | Settings window, live reload, two executables | **Built, awaiting your approval** |
 
 Phase 6 added: single-instance lock, wake-from-sleep handling, safe operation
 with no console (Windows `pythonw`), `--quiet`, the `cli` entry point and
@@ -692,6 +836,13 @@ alarm no longer joins a thread that never started, and the monitor now writes
 stopped (before, the line came first, so a test waiting for it could interrupt
 the start). Three new tests reproduce this deterministically and fail on the
 old code.
+
+Phase 7 added: the settings window (`gui.py`, `settings_form.py`), saving the
+settings file (`save_settings`), live reload in the monitor, a menu launcher for
+the window, and a second executable for it. Testing the window on a virtual
+screen found and fixed a layout that was too tall for a laptop screen (890 px
+down to 666 px), misaligned sliders and a clipped "100%" label; a log-message
+number format fixed along the way.
 
 The sections below are the original notes and manual tests for Phases 1 to 5.
 
