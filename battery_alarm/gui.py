@@ -7,8 +7,9 @@ Open it with any of:
 
 Set when the low and the full-battery alarms ring, the volume, and the timing.
 "Save" writes the settings file; a running monitor applies it within about a
-second. All the rules live in settings_form.py / settings.py; this file is only
-the window.
+second. The Startup tab registers Battery Alarm to start when you log in (one
+click, nothing to save) and can start or stop the monitor. All the rules live in
+settings_form.py / settings.py / startup.py; this file is only the window.
 
 Needs Tkinter (part of Python). On Ubuntu/Debian: sudo apt install python3-tk
 """
@@ -33,6 +34,7 @@ from .battery import BatteryStatus, NoBatteryError, read_battery
 from .instance import running_monitor_pid
 from .monitor import build_alarm
 from .settings import ConfigError, Settings, load_settings, save_settings
+from .startup import StartupManager, StartupResult
 from .settings_form import (
     FIELDS, LABELS, form_from_settings, settings_from_form, summary_lines, zones,
 )
@@ -57,7 +59,8 @@ class SettingsWindow:
                  monitor_pid_fn: Callable[[], int | None] | None = None,
                  alarm_factory: Callable[[Settings], Alarm] = build_alarm,
                  confirm_fn: Callable[[str, str], bool | None] | None = None,
-                 test_seconds: float = 4.0, poll: bool = True) -> None:
+                 test_seconds: float = 4.0, poll: bool = True,
+                 startup_manager: StartupManager | None = None) -> None:
         self.root = root
         self.path = Path(config_path or config.CONFIG_FILE).expanduser()
         self._read_battery = read_battery_fn
@@ -67,6 +70,7 @@ class SettingsWindow:
         self._confirm = confirm_fn or (
             lambda title, text: messagebox.askyesnocancel(title, text))
         self._test_ms = int(test_seconds * 1000)
+        self._startup = startup_manager or StartupManager()
 
         self.vars: dict[str, tk.StringVar] = {}
         self._widgets: dict[str, tuple] = {}
@@ -83,6 +87,7 @@ class SettingsWindow:
 
         self._build()
         self._load_from_file()
+        self.refresh_startup()
         if poll:
             self._poll()
 
@@ -119,25 +124,34 @@ class SettingsWindow:
         for key in FIELDS:
             self.vars[key] = tk.StringVar()
 
-        low = ttk.LabelFrame(outer, text="Low battery alarm", padding=(10, 4))
-        low.grid(row=3, column=0, sticky="ew", pady=3)
+        self.notebook = ttk.Notebook(outer)
+        self.notebook.grid(row=3, column=0, sticky="ew", pady=(2, 4))
+
+        alarms = ttk.Frame(self.notebook, padding=(2, 4))
+        self.notebook.add(alarms, text="Alarm levels")
+        alarms.columnconfigure(0, weight=1)
+        low = ttk.LabelFrame(alarms, text="Low battery alarm", padding=(10, 4))
+        low.grid(row=0, column=0, sticky="ew", pady=3)
         self._slider_row(low, 0, "Ring when the battery is at or below", "low", "%")
         self.test_low = self._spin_row(low, 1, "Buffer", "low_buffer", "%", 0.5, 50,
                                        ("Test low alarm", AlarmKind.LOW))
-
-        full = ttk.LabelFrame(outer, text="Full battery alarm (only while charging)",
+        full = ttk.LabelFrame(alarms, text="Full battery alarm (only while charging)",
                               padding=(10, 4))
-        full.grid(row=4, column=0, sticky="ew", pady=3)
+        full.grid(row=1, column=0, sticky="ew", pady=3)
         self._slider_row(full, 0, "Ring when the battery reaches", "high", "%")
         self.test_high = self._spin_row(full, 1, "Buffer", "high_buffer", "%", 0.5, 50,
                                         ("Test full alarm", AlarmKind.HIGH))
 
-        sound = ttk.LabelFrame(outer, text="Sound and timing", padding=(10, 4))
-        sound.grid(row=5, column=0, sticky="ew", pady=3)
+        sound = ttk.Frame(self.notebook, padding=(12, 10))
+        self.notebook.add(sound, text="Sound and timing")
         self._slider_row(sound, 0, "Volume", "volume", "%")
         self._spin_row(sound, 1, "Repeat sound every", "repeat", "seconds", 1, 3600)
         self._spin_row(sound, 2, "Check battery every", "interval", "seconds", 1, 3600)
         self._spin_row(sound, 3, "Snooze length", "snooze", "minutes", 1, 1440)
+
+        startup = ttk.Frame(self.notebook, padding=(12, 10))
+        self.notebook.add(startup, text="Startup")
+        self._build_startup(startup)
 
         self.summary_var = tk.StringVar()
         ttk.Label(outer, textvariable=self.summary_var, wraplength=wrap,
@@ -166,6 +180,103 @@ class SettingsWindow:
         root.bind("<Escape>", lambda event: self.close())
         for var in self.vars.values():
             var.trace_add("write", lambda *args: self._on_change())
+
+    def _build_startup(self, parent) -> None:
+        self.startup_flag = tk.BooleanVar(value=False)
+        self.startup_check = ttk.Checkbutton(
+            parent, text="Start Battery Alarm automatically when I log in",
+            variable=self.startup_flag, command=self._toggle_startup)
+        self.startup_check.grid(row=0, column=0, columnspan=2, sticky="w")
+        self.startup_detail_var = tk.StringVar()
+        ttk.Label(parent, textvariable=self.startup_detail_var, wraplength=520,
+                  foreground="#666666", justify="left").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(2, 8))
+        buttons = ttk.Frame(parent)
+        buttons.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.start_button = ttk.Button(buttons, text="Start monitor now",
+                                       command=self.start_monitor)
+        self.start_button.grid(row=0, column=0, padx=(0, 8))
+        self.stop_button = ttk.Button(buttons, text="Stop monitor",
+                                      command=self.stop_monitor)
+        self.stop_button.grid(row=0, column=1)
+        self.startup_message_var = tk.StringVar()
+        self.startup_message_label = ttk.Label(
+            parent, textvariable=self.startup_message_var, wraplength=520, justify="left")
+        self.startup_message_label.grid(row=3, column=0, columnspan=2, sticky="w",
+                                        pady=(8, 0))
+        ttk.Label(parent, foreground="#666666", wraplength=520, justify="left",
+                  text="Changes on this tab take effect immediately; there is no "
+                       "need to press Save. Switching startup off does not quit a "
+                       "monitor that is already running; use Stop monitor for that."
+                  ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.root.bind("<FocusIn>", self._on_focus, add="+")
+
+    def _on_focus(self, event) -> None:
+        if event.widget is self.root:        # the window itself, not one of its widgets
+            self.refresh_startup()
+
+    def _startup_args(self) -> list[str]:
+        """Make a registered monitor use the same settings file as this window."""
+        if self.path == Path(config.CONFIG_FILE).expanduser():
+            return []
+        return ["--config", str(self.path)]
+
+    def refresh_startup(self) -> None:
+        """Show whether Battery Alarm is registered to start at login."""
+        status = self._startup.status()
+        self.startup_status = status
+        if not status.supported:
+            self.startup_check.state(["disabled"])
+            self.startup_flag.set(False)
+            self.startup_detail_var.set("Starting at login is not supported on this "
+                                        "system.")
+            return
+        self.startup_check.state(["!disabled"])
+        self.startup_flag.set(status.registered)
+        lines = ([f"Registered: {status.mechanism} ({status.location})"]
+                 if status.registered else
+                 [f"Not registered. Uses a {status.mechanism}."])
+        if status.stale:
+            lines.append("Warning: the program it points at is gone. Switch it off "
+                         "and on again to repair it.")
+        lines += list(status.notes)
+        self.startup_detail_var.set("\n".join(lines))
+
+    def _show_startup(self, result: StartupResult) -> None:
+        self.startup_message_var.set(result.message)
+        self.startup_message_label.configure(
+            foreground="#2e7d32" if result.ok else "#b00020")
+
+    def _toggle_startup(self) -> None:
+        """The checkbox: register or unregister, right now."""
+        try:
+            if self.startup_flag.get():
+                result = self._startup.enable(self._startup_args())
+            else:
+                result = self._startup.disable()
+        except Exception as exc:  # noqa: BLE001 - show it, do not crash the window
+            result = StartupResult(False, f"Something went wrong: {exc}")
+        self._show_startup(result)
+        self.refresh_startup()               # the checkbox always shows the truth
+        self.update_status()
+
+    def start_monitor(self) -> None:
+        try:
+            result = self._startup.start_now(self._startup_args())
+        except Exception as exc:  # noqa: BLE001
+            result = StartupResult(False, f"Something went wrong: {exc}")
+        self._show_startup(result)
+        self.update_status()
+
+    def stop_monitor(self) -> None:
+        self.startup_message_var.set("Stopping the monitor...")
+        self.root.update_idletasks()
+        try:
+            result = self._startup.stop_monitor()
+        except Exception as exc:  # noqa: BLE001
+            result = StartupResult(False, f"Something went wrong: {exc}")
+        self._show_startup(result)
+        self.update_status()
 
     def _sync_info(self) -> None:
         """One line for problems (red) or else for messages (green)."""
@@ -399,6 +510,8 @@ class SettingsWindow:
         pid = self._monitor_pid()
         monitor = (f"Monitor: running (PID {pid})" if pid
                    else "Monitor: not running (start it to get alarms)")
+        self.start_button.state(["disabled"] if pid else ["!disabled"])
+        self.stop_button.state(["!disabled"] if pid else ["disabled"])
         self.status_var.set(f"{battery}     |     {monitor}")
         self._draw()
 

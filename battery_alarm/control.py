@@ -1,4 +1,4 @@
-"""Phase 5: snooze controls.
+"""Controls for a running monitor: snooze, cancel the snooze, stop.
 
 Two ways to control a running monitor:
 
@@ -25,7 +25,7 @@ from . import config
 
 logger = logging.getLogger("battery_alarm.control")
 
-ACTIONS = ("snooze", "cancel")
+ACTIONS = ("snooze", "cancel", "stop")
 
 
 @dataclass(frozen=True)

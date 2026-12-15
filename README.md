@@ -9,8 +9,10 @@ library plus `psutil`.
 **Contents:** [What it does](#what-it-does) · [Quick start](#quick-start) ·
 [Usage](#usage) · [Settings window](#settings-window) ·
 [Configuration](#configuration) · [Snooze](#snooze) ·
+[Start at login](#start-at-login-one-click) ·
 [Background and startup](#running-in-the-background-and-at-startup) ·
-[Executable](#standalone-executable-optional) · [Tests](#tests) ·
+[Build the executables](#building-and-installing-the-executables-optional) ·
+[Tests](#tests) ·
 [Final tests on a real laptop](#final-tests-on-a-real-laptop) ·
 [Troubleshooting](#troubleshooting) · [Known limitations](#known-limitations-per-os) ·
 [Project structure](#project-structure) · [Decisions](#decisions) ·
@@ -31,6 +33,9 @@ time (one needs the charger unplugged, the other plugged in).
 - **Settings window:** set the low and the full-battery percentages (and
   volume, timing, snooze) with sliders, see the zones, test the alarms, and
   save. A running monitor applies the change within a second.
+- **Start at login, one click:** tick a box (or run one command) and Battery
+  Alarm starts every time you log in, on Linux, macOS and Windows. It starts
+  right away too, and a **Stop monitor** button quits it.
 - **Snooze** silences a ringing alarm for a while (default 5 minutes) and
   resumes it if the problem persists.
 - **Sleep-aware:** after the laptop wakes up, the battery is checked straight
@@ -82,10 +87,10 @@ folder). Your prompt starts with `(.venv)` when it is active.
 
     pytest -v
 
-Expected: `636 passed` (about 9 seconds). The tests never make a sound and never
-touch your real `~/.battery_alarm` folder. The 42 window tests need a desktop
-session. Over SSH or on a headless machine 38 of them are skipped instead and
-you see `598 passed, 38 skipped` (the other 4 do not need a screen).
+Expected: `734 passed` (about 9 seconds). The tests never make a sound and never
+touch your real `~/.battery_alarm` folder. The 61 window tests need a desktop
+session. Over SSH or on a headless machine 57 of them are skipped instead and
+you see `677 passed, 57 skipped` (the other 4 do not need a screen).
 
 **7. Try it without draining the battery** (turn the volume up)
 
@@ -102,8 +107,11 @@ charger is plugged in (`28c` = 28% and charging).
 
     python -m battery_alarm.monitor
 
-Stop it with Ctrl+C. To keep it running in the background and start it at every
-login, see [Running in the background](#running-in-the-background-and-at-startup).
+Stop it with Ctrl+C.
+
+**10. Make it start at every login (one click).** Open the settings window
+(step 8), go to the **Startup** tab and tick **Start Battery Alarm automatically
+when I log in**. Details: [Start at login](#start-at-login-one-click).
 
 ### Windows / macOS
 
@@ -133,6 +141,7 @@ The entry script and the executable take the command as the first word
 |---|---|---|
 | `monitor` | **The real program.** Watches the battery, rings the alarm | `python -m battery_alarm.monitor` |
 | `settings` | **Open the settings window** (alarm levels, volume, timing) | `python -m battery_alarm.gui` |
+| `startup` | **Start at login:** `status`, `enable`, `disable`, `start`, `stop` | `python -m battery_alarm.startup enable` |
 | `snooze` | Snooze or un-snooze a running monitor | `python -m battery_alarm.snooze` |
 | `read` | Print battery percent and charging state (Phase 1 reader) | `python -m battery_alarm` |
 | `simulate` | Run fake readings through the decision logic (no sound) | `python -m battery_alarm.simulate 35 30 28c` |
@@ -190,7 +199,9 @@ A small window to choose when the alarms ring, instead of editing a file.
 
 ![The settings window](docs/settings-window.png)
 
-*(Example with a simulated battery reading of 72%.)*
+*(Example with a simulated battery reading of 72%.)* The window has three tabs:
+**Alarm levels** (the percentages, first so they are the first thing you see),
+**Sound and timing**, and **Startup** (see [Start at login](#start-at-login-one-click)).
 
 **Open it** (needs Tkinter: `sudo apt install python3-tk` on Ubuntu/Debian; the
 Windows and macOS Python installers include it):
@@ -213,6 +224,8 @@ Windows and macOS Python installers include it):
 | Sound and timing | *Volume* | 0-100%, 0 = silent (the notification still shows) |
 | | *Repeat sound every* / *Check battery every* | seconds |
 | | *Snooze length* | minutes |
+
+The **Startup** tab does not use Save: its checkbox and buttons act at once.
 
 **How it behaves**
 
@@ -355,7 +368,88 @@ Rules:
 
 ---
 
+## Start at login (one click)
+
+Battery Alarm only protects you while the monitor is running. Register it once
+and it starts by itself every time you log in.
+
+**In the settings window:** open it (`python -m battery_alarm.gui`), go to the
+**Startup** tab and tick **Start Battery Alarm automatically when I log in**.
+That is all. It registers immediately (no Save needed) *and* starts the monitor
+right now, so you do not have to log out. Untick the box to remove it.
+
+![The Startup tab](docs/settings-window-startup.png)
+
+*(Example screenshot on Linux.)* The tab also shows where it is registered and
+warns if the registration points at a program that has since been moved or
+deleted (untick and tick again to repair it). **Start monitor now** and **Stop
+monitor** are greyed out when they do not apply. *Stop monitor* asks the
+running monitor to quit cleanly, whether you started it by hand or it started at
+login.
+
+**From the command line** (the same thing, handy over SSH or in scripts; with the
+packaged program use `battery-alarm startup ...`):
+
+    python -m battery_alarm.startup status
+    python -m battery_alarm.startup enable                    # register, and start it now
+    python -m battery_alarm.startup enable --no-start         # register only
+    python -m battery_alarm.startup enable -- --interval 20   # options for the monitor go after --
+    python -m battery_alarm.startup disable
+    python -m battery_alarm.startup start                     # start now, without registering
+    python -m battery_alarm.startup stop                      # quit the running monitor
+
+**What it creates on each system.** Everything is per-user: no administrator
+rights, and nothing outside your own account.
+
+| System | `enable` creates | It starts the monitor now by | `disable` removes |
+|---|---|---|---|
+| Linux | `~/.config/autostart/battery-alarm.desktop` (standard autostart entry; GNOME, KDE, XFCE, Cinnamon and MATE honour it) | launching it detached from the window | that file |
+| macOS | `~/Library/LaunchAgents/com.batteryalarm.monitor.plist`, loaded with `launchctl bootstrap` (a monitor already running is stopped first so launchd owns it) | the same `launchctl bootstrap` | unloads it with `launchctl bootout` and deletes the file |
+| Windows | a value named `BatteryAlarm` under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | launching it detached from the window | that value |
+
+On Windows the entry also appears in Task Manager > Startup apps, where Windows
+lets you switch it off. The window notices that and says so; `enable` switches
+it back on.
+
+**It tells the truth about "now".** After starting the monitor it watches it for
+a moment. If it quits straight away you are told why, for example *"It was
+started but stopped straight away: no battery was found on this computer"*,
+instead of a false "running". The login entry stays registered either way.
+
+**Which program runs at login**
+
+- Installed from Python: the same Python and entry script you used to open the
+  window (so register from your activated venv).
+- Packaged: the executable itself (the installed copy, so install it first; see
+  [Building and installing the executables](#building-and-installing-the-executables-optional)).
+  On Windows the entry uses `battery-alarm-settings.exe monitor` when that file
+  sits next to `battery-alarm.exe`, because that program has **no console
+  window**. (`battery-alarm.exe` alone is a console build and would open a black
+  window at each login; the window warns you in that case.)
+- If you opened the window with `--config FILE`, the registered monitor gets the
+  same `--config FILE`.
+- If you later move or delete the program, the registration points at nothing.
+  The window and `startup status` warn about it; untick and tick again.
+
+**How this relates to `service install`.** `python -m battery_alarm.service`
+(systemd on Linux, Task Scheduler on Windows; see the next section) is the
+advanced route: for example systemd also restarts the monitor after a crash.
+You do not need it. Using both is harmless (a second monitor quietly exits),
+but `startup status` points out a leftover systemd service file.
+
+**How well this is tested.** On Linux the registration, the start/stop, the
+honest messages and the packaged program were run for real (on a virtual
+desktop, with a throwaway home folder). The macOS and Windows logic is tested
+through fakes (a fake `launchctl`, a fake Windows registry) that check the exact
+commands and values, but it has **not run on a real Mac or Windows PC**. The
+checklist below (Test D) is how you verify it.
+
+---
+
 ## Running in the background and at startup
+
+The easiest way is the [one-click setting above](#start-at-login-one-click).
+This section is the manual and advanced route.
 
 The monitor is an ordinary program that must run **as you, inside your login
 session**: notifications and sound need your desktop. So the right place to
@@ -473,35 +567,280 @@ Not persistent across reboots or logouts, but fine for a try-out:
 
 ---
 
-## Standalone executables (optional)
+## Building and installing the executables (optional)
 
-This builds files that run without Python installed. It uses **PyInstaller**, a
-third-party tool. It is a build-time tool only: it is **not** in
-`requirements.txt`, nothing in the program imports it, and you only need it if
-you want the executables. (Your rule was standard library plus `psutil` unless
-approved; skip this section if you would rather not use PyInstaller.)
+An executable is a single file that runs **without Python installed**. You get
+two of them:
 
-    sudo apt install python3-tk         # Linux only: the window needs Tkinter to be packaged
-    pip install pyinstaller
-    python -m battery_alarm.build_executable            # builds both
-    python -m battery_alarm.build_executable --only settings    # or --only cli
-
-You get two files in `dist/` (`.exe` on Windows):
-
-| File | What it is |
+| File (`.exe` on Windows) | What it is |
 |---|---|
 | `battery-alarm` | every command: `monitor`, `settings`, `snooze`, `read`, `simulate`, `trigger`, `service`, `build` |
 | `battery-alarm-settings` | opens the settings window directly; double-click it. On Windows it has no console window |
 
-Examples:
+This is **not** a setup wizard. It builds the programs and this section shows
+how to put them in place, start them at login and remove them. (A `.deb`, a
+Windows setup `.exe` or a macOS `.dmg` would be an extra step on top of this;
+say if you want one.)
 
-    dist/battery-alarm monitor --interval 20
-    dist/battery-alarm settings
-    dist/battery-alarm-settings --config ~/my.ini
-    dist/battery-alarm service install                   # startup file that runs the executable itself
-    dist/battery-alarm service install --target launcher # menu entry for the settings window
+They are made with **PyInstaller**, a third-party tool. It is a build-time tool
+only: it is **not** in `requirements.txt`, nothing in the program imports it,
+and you only need it if you want the executables. (Your rule was standard
+library plus `psutil` unless approved; skip this section if you would rather not
+use PyInstaller.)
 
-What was verified (Linux x86-64, built in a clean environment, each about 13 MB):
+**An executable only runs on the OS and CPU type it was built on.** To get a
+Windows `.exe` you must build on a Windows machine, and a macOS build must be
+made on a Mac. You cannot build one from another.
+
+| | Ubuntu / Linux | Windows | macOS |
+|---|---|---|---|
+| Python | the system `python3`, plus `python3-tk` | from python.org, keep "tcl/tk and IDLE" ticked | from python.org (or Homebrew with `python-tk`) |
+| Activate the venv | `source .venv/bin/activate` | `.venv\Scripts\Activate.ps1` | `source .venv/bin/activate` |
+| Result in `dist/` | `battery-alarm`, `battery-alarm-settings` | `battery-alarm.exe`, `battery-alarm-settings.exe` | `battery-alarm`, `battery-alarm-settings` |
+| Status | built and tested | **not tested** | **not tested** |
+
+The build command is the same everywhere: `python -m battery_alarm.build_executable`
+(`--only cli` or `--only settings` builds just one).
+
+### Build on Ubuntu / Linux, step by step
+
+**1. Open a terminal, go to the project and activate the virtual environment**
+
+    cd ~/Marvin/develop/battery-alarm        # wherever you unzipped it
+    source .venv/bin/activate
+
+Your prompt must start with `(.venv)`. If you later see
+`Command 'python' not found`, this step was skipped: Ubuntu only has `python3`
+system-wide, and the plain `python` command exists inside the venv. (Every new
+terminal needs `source .venv/bin/activate` again.)
+
+**2. Install Tkinter** (so the settings window can be packaged) and check it
+
+    sudo apt install -y python3-tk
+    python -c "import tkinter; print('tkinter ok')"
+
+You should see `tkinter ok`. Your existing venv picks it up; you do not need
+to recreate it.
+
+**3. Install PyInstaller** (inside the venv)
+
+    pip install pyinstaller
+
+**4. (Optional) run the tests first**
+
+    pytest -q
+
+Expect `734 passed`.
+
+**5. Build**
+
+    python -m battery_alarm.build_executable
+
+It takes one to two minutes and ends with two `Built:` lines. The files are in
+`dist/`, each about 13 MB: `dist/battery-alarm` and `dist/battery-alarm-settings`.
+
+**6. Try them before installing**
+
+    ./dist/battery-alarm --help
+    ./dist/battery-alarm monitor --simulate 35 30 28 28c --interval 3
+    ./dist/battery-alarm-settings
+
+The second command should ring the low alarm at 30% and stop at `28c` (28% with
+the charger plugged in). The third opens the settings window.
+
+**7. Install them** (copy to a permanent place, start at login, add a menu entry)
+
+    mkdir -p ~/.local/bin
+    cp dist/battery-alarm dist/battery-alarm-settings ~/.local/bin/
+
+    ~/.local/bin/battery-alarm service install                    # writes the start-at-login file
+    systemctl --user daemon-reload
+    systemctl --user enable --now battery-alarm.service
+
+    ~/.local/bin/battery-alarm service install --target launcher  # "Battery Alarm Settings" in your app menu
+
+Simpler alternative to the systemd lines: `~/.local/bin/battery-alarm startup enable`
+registers it for every login and starts it now.
+
+Run `service install` with the **installed copy** in `~/.local/bin`, so the
+startup file points at that path and not at `dist/`. Check it:
+`systemctl --user status battery-alarm.service`. If the menu entry does not
+appear, log out and in again.
+
+**8. Remove or update**
+
+    # remove (if you used `startup enable` instead: ~/.local/bin/battery-alarm startup disable)
+    systemctl --user disable --now battery-alarm.service
+    rm ~/.config/systemd/user/battery-alarm.service ~/.local/share/applications/battery-alarm-settings.desktop
+    rm ~/.local/bin/battery-alarm ~/.local/bin/battery-alarm-settings
+
+    # update after changing the code: repeat step 5, copy again (the cp line), then
+    systemctl --user restart battery-alarm.service
+
+Removing the program does not delete your settings and logs, which live in
+`~/.battery_alarm`. Delete that folder too (`rm -r ~/.battery_alarm`) if you want
+a completely clean removal.
+
+A build made on a newer Linux may refuse to run on an older one (a `GLIBC_...
+not found` message), so build on the oldest system you want to support.
+
+### Build on Windows, step by step
+
+*Not tested on a real Windows machine; the commands are the standard ones for
+Python and PyInstaller on Windows.*
+
+**1. Install Python 3.10 or newer from python.org.** In the installer tick
+**Add python.exe to PATH**, and leave **tcl/tk and IDLE** ticked (it is by
+default). Tkinter, needed for the settings window, comes from that option.
+
+**2. Unzip the project** (for example to `C:\Users\you\battery-alarm`), open
+**PowerShell** in that folder (in File Explorer: click the address bar, type
+`powershell`, press Enter) and check Python and Tkinter:
+
+    python --version
+    python -c "import tkinter; print('tkinter ok')"
+
+**3. Create and activate the virtual environment**
+
+    python -m venv .venv
+    .venv\Scripts\Activate.ps1
+
+Your prompt should start with `(.venv)`. If PowerShell says *running scripts is
+disabled on this system*, run the next line (it only affects this window) and
+activate again:
+
+    Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+
+(In the older Command Prompt, `.venv\Scripts\activate.bat` does the same.)
+
+**4. Install the requirements and PyInstaller**
+
+    pip install -r requirements.txt
+    pip install pyinstaller
+
+**5. (Optional) run the tests**
+
+    pytest -q
+
+The test suite has not been run on Windows. A few tests that need Linux/macOS
+signals skip themselves; if others fail they do not stop the build, but please
+send me the output.
+
+**6. Build**
+
+    python -m battery_alarm.build_executable
+
+The result is `dist\battery-alarm.exe` and `dist\battery-alarm-settings.exe`.
+The settings one opens without a console window.
+
+**7. Try them**
+
+    .\dist\battery-alarm.exe --help
+    .\dist\battery-alarm.exe monitor --simulate 35 30 28 28c --interval 3
+    .\dist\battery-alarm-settings.exe
+
+(or double-click the settings `.exe`). Windows may show **"Windows protected your
+PC"** because the file is not code-signed: click **More info**, then **Run
+anyway**. Antivirus programs sometimes flag one-file PyInstaller programs by
+mistake; if yours blocks them, add an exception for the `dist` folder, or run
+the program from Python instead (see the Windows section above).
+
+**8. Install them**
+
+    $dest = "$env:LOCALAPPDATA\BatteryAlarm"
+    New-Item -ItemType Directory -Force $dest
+    Copy-Item dist\*.exe $dest
+
+Use `battery-alarm-settings.exe` from there (make a shortcut on the desktop or
+pin it to Start). To remove it, delete that folder. Your settings and logs are
+kept separately in `%USERPROFILE%\.battery_alarm`; delete that too for a
+completely clean removal.
+
+**Starting the monitor at login on Windows:** the easy way is
+`battery-alarm.exe startup enable` (or the checkbox on the Startup tab of
+`battery-alarm-settings.exe`) from the installed copy. It registers
+`battery-alarm-settings.exe monitor`, which runs without a console window
+because that program is built without one. Keep both files in the same folder.
+(From a Python install, `python -m battery_alarm.startup enable` registers
+`pythonw.exe`, which also shows no window.)
+
+### Build on macOS, step by step
+
+*Not tested on a real Mac; the commands are the standard ones for Python and
+PyInstaller on macOS.*
+
+**1. Get a Python that includes Tkinter.** The simplest is the installer from
+python.org (3.10 or newer), which includes Tcl/Tk. With Homebrew instead:
+`brew install python@3.12 python-tk@3.12` (use matching versions). Avoid the
+Python that comes with Apple's developer tools: its Tk is old and unreliable.
+
+**2. Unzip the project, open Terminal in that folder** and check Tkinter
+
+    cd ~/battery-alarm                       # wherever you unzipped it
+    python3 --version
+    python3 -c "import tkinter; print('tkinter ok')"
+
+**3. Create and activate the virtual environment**
+
+    python3 -m venv .venv
+    source .venv/bin/activate
+
+**4. Install the requirements and PyInstaller**
+
+    pip install -r requirements.txt
+    pip install pyinstaller
+
+**5. (Optional) run the tests**
+
+    pytest -q
+
+The test suite has not been run on macOS; if some fail they do not stop the
+build, but please send me the output.
+
+**6. Build**
+
+    python -m battery_alarm.build_executable
+
+The result is `dist/battery-alarm` and `dist/battery-alarm-settings`. The build
+is for the type of Mac you build on: an **Apple Silicon** Mac makes an arm64
+program, an **Intel** Mac makes an Intel one, and neither runs on the other
+without being rebuilt.
+
+**7. Try them**
+
+    ./dist/battery-alarm --help
+    ./dist/battery-alarm monitor --simulate 35 30 28 28c --interval 3
+    ./dist/battery-alarm-settings
+
+A file you built yourself runs normally. If you copy it from another Mac or
+download it, macOS may say it *cannot be opened because the developer cannot be
+verified*; remove the block with
+`xattr -d com.apple.quarantine dist/battery-alarm dist/battery-alarm-settings`,
+or right-click the file and choose **Open**.
+
+**8. Install them and start the monitor at login**
+
+    mkdir -p ~/.local/bin
+    cp dist/battery-alarm dist/battery-alarm-settings ~/.local/bin/
+
+    ~/.local/bin/battery-alarm startup enable         # writes the LaunchAgent, loads it, starts it
+
+Check it with `~/.local/bin/battery-alarm startup status` or
+`launchctl print gui/$(id -u)/com.batteryalarm.monitor`. To remove it:
+
+    ~/.local/bin/battery-alarm startup disable
+    rm ~/.local/bin/battery-alarm ~/.local/bin/battery-alarm-settings
+    rm -r ~/.battery_alarm        # optional: also delete your settings and logs
+
+Notes: install this only on a MacBook (on a Mac without a battery the monitor
+exits and launchd keeps retrying). The first alarm notification may ask for
+permission (System Settings > Notifications). `battery-alarm-settings` is a
+plain program, not an `.app` bundle, so launching it from Finder also opens a
+Terminal window; a proper `.app` is not built yet.
+
+### What was verified
+
+On Linux x86-64, built in a clean environment (each file about 13 MB):
 
 - both build, and all eight commands of `battery-alarm` start;
 - `battery-alarm-settings` opens a real window (found with `xdotool` on a
@@ -510,23 +849,41 @@ What was verified (Linux x86-64, built in a clean environment, each about 13 MB)
   under a second (the log shows `settings reloaded` and `alarm STARTED` at the
   same moment).
 
-**Not verified:** double-clicking on a real desktop, and macOS and Windows
-builds. An executable only runs on the OS and CPU type it was built on; on
-Linux it also needs a glibc at least as new as the build machine's, so build on
-the oldest machine you want to support. `build/`, `dist/` and `*.spec` are in
-`.gitignore`.
+**Not verified:** double-clicking on a real desktop, installing with the steps
+above and the startup service on a real desktop, and **everything on Windows and
+macOS**. The commands there are the usual ones, but please treat that part as
+unproven and tell me what you see.
+
+### Build problems and fixes
+
+| Message or symptom | Fix |
+|---|---|
+| `Command 'python' not found` (Linux) | The venv is not active. `cd` to the project and `source .venv/bin/activate`. |
+| `Tkinter is not installed ...` when building | Linux: `sudo apt install python3-tk`. Windows: run the Python installer again, choose **Modify** and tick **tcl/tk and IDLE**. macOS: use the python.org Python, or `brew install python-tk@<your version>`. Or build only the command-line one with `--only cli`. |
+| `PyInstaller is not installed` | `pip install pyinstaller`, with the venv active. |
+| PyInstaller complains about your Python version | `pip install --upgrade pyinstaller`. If your Python is still too new for it, create the venv with an older Python (3.12 or 3.13) and build again. |
+| PowerShell: *running scripts is disabled* | `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned`, then activate again. |
+| Windows blocks or deletes the `.exe` | Unsigned one-file programs are sometimes flagged by mistake. Use **More info > Run anyway**, or add a folder exception, or run from Python. |
+| macOS: *developer cannot be verified* | `xattr -d com.apple.quarantine <file>` or right-click > **Open** (only for copied or downloaded files). |
+| `GLIBC_x.y not found` (Linux) | It was built on a newer system than the one running it. Build on the oldest one. |
+| `Permission denied` when running it | `chmod +x dist/battery-alarm dist/battery-alarm-settings` |
+| The program takes 1-2 seconds to start | Normal for one-file builds: they unpack themselves first. |
+| Build worked but the window does not open | It needs a desktop session (not SSH). From a terminal, run it to see the message. |
+
+`build/`, `dist/` and `*.spec` are in `.gitignore`, so building never dirties the
+repository.
 
 ---
 
 ## Tests
 
-    pytest -v                                        # everything: 636 tests, about 9 s
+    pytest -v                                        # everything: 734 tests, about 10 s
     pytest tests/test_decision.py -v                 # one file
     pytest -k "wake or snooze" -v                    # by keyword
 
-The 42 tests in `test_gui.py` open the real settings window (hidden, never
-shown) and need a desktop session. Without one (SSH, a server) 38 of them are
-skipped automatically and you see `598 passed, 38 skipped` (the other 4 do not
+The 61 tests in `test_gui.py` open the real settings window (hidden, never
+shown) and need a desktop session. Without one (SSH, a server) 57 of them are
+skipped automatically and you see `677 passed, 57 skipped` (the other 4 do not
 need a screen). On a headless machine you can still run them with
 `sudo apt install xvfb` and `xvfb-run -a pytest`.
 
@@ -545,12 +902,13 @@ need a screen). On a headless machine you can still run them with
 | `test_settings_save.py` | 19 | writing the settings file: exact text, round trips, atomic save, failed save keeps the old file |
 | `test_settings_form.py` | 44 | the window's logic: buffers to levels, every field's error message, overlapping zones, the zone bar, the summary |
 | `test_reload.py` | 24 | live reload: a saved change is applied and checked at once, bad files are ignored, the alarm is reconfigured while ringing, threads end to end |
-| `test_gui.py` | 42 | the real window: loading, editing, errors blocking Save, saving, test buttons, drawing, closing with unsaved changes, polling |
+| `test_gui.py` | 61 | the real window: loading, editing, errors blocking Save, saving, test buttons, drawing, closing with unsaved changes, polling, the Startup tab (checkbox, start/stop buttons, failures), staying short enough for a laptop screen |
+| `test_startup.py` | 75 | start at login on Linux, macOS (fake `launchctl`) and Windows (fake registry): the exact files, commands and values, enable/disable twice, stale entries, honest "it quit straight away" messages, stop requests, a real detached process, a real monitor quitting on request; five deliberate code breaks were checked to make these tests fail |
 | `test_instance.py` | 30 | single-instance lock, stale and reused process ids, "is a monitor running?" |
 | `test_wake.py` | 26 | sleep/idle/wake with a simulated suspend: drained while asleep, charger plugged during sleep, snooze across sleep, no false wake-ups |
 | `test_scenarios.py` | 8 | a whole drain-and-charge day (exact events), 10,000 idle checks, long unreadable battery |
 | `test_service.py` | 40 | generated systemd/autostart/launchd/Windows/launcher files parse and quote correctly |
-| `test_packaging.py` | 38 | command dispatcher, entry scripts, the two-executable build, running with no console |
+| `test_packaging.py` | 42 | command dispatcher, entry scripts, the two-executable build, running with no console |
 
 `tests/conftest.py` redirects the config, control, lock and log files to a
 temporary folder, so tests never read or change your real `~/.battery_alarm`.
@@ -622,6 +980,22 @@ counts it. The monitor handles both.
 | C6 | change something, press **Close** | it asks whether to save |
 | C7 | stop the monitor, change a value, Save | the message says the monitor is not running and the values are used when it starts |
 
+### Test D: start at login (one click)
+
+Do this on every system you use. Open the window with `python -m battery_alarm.gui`
+(or the packaged `battery-alarm-settings`) and go to the **Startup** tab.
+
+| Step | Do | Expect |
+|---|---|---|
+| D1 | tick **Start Battery Alarm automatically when I log in** | green message `Registered: ... It is running now.`; the top line says `Monitor: running (PID ...)`; *Start monitor now* greys out, *Stop monitor* is available. On a PC without a battery you instead get the honest `stopped straight away: no battery...` |
+| D2 | **log out and back in** (or restart) | the monitor is running without you starting it: `python -m battery_alarm.startup status` says `Monitor: running`, and the log has a `monitor started` line from login time |
+| D3 | set the low level just above your battery percentage, Save | an alarm rings with a notification **and** sound (this proves notifications work from a login-started monitor) |
+| D4 | click **Stop monitor** | it stops within a few seconds; the log shows `stop requested ... monitor stopped`; the sound stops |
+| D5 | untick the box, log out and in | nothing starts |
+| D6 Windows | Task Manager > Startup apps | an entry for Battery Alarm; **no console window** appears at login |
+| D7 macOS | `launchctl print gui/$(id -u)/com.batteryalarm.monitor` | the agent is loaded and running, also after logging out and in |
+| D8 Linux | `ls ~/.config/autostart/battery-alarm.desktop`, then log in again | the file exists and the monitor is running |
+
 Also test it as a background service (see the OS section above): reboot or
 log out and in, confirm it started on its own (`python -m battery_alarm.snooze --cancel --wait 1`
 exits 0), then repeat A1-A2.
@@ -637,6 +1011,7 @@ table you can fill in:
 | B3 | | | | |
 | B4 | | | | |
 | C1-C7 settings window | | | | |
+| D1-D8 start at login | | | | |
 | Service starts at login | | | | |
 
 ---
@@ -671,6 +1046,13 @@ table you can fill in:
 | Building says Tkinter is missing | `sudo apt install python3-tk`, or build only the command-line executable with `--only cli`. |
 | Saved in the window but the monitor did not change | (1) the monitor is not running (the top line says so); (2) it was started with command-line options, which win over the file; (3) the values were invalid: look for `settings not reloaded` in the log. |
 | The window says the settings file has a problem | A hand edit has a mistake; the message names it. Fix the file, or press Save to replace it with the values shown. |
+| The start-at-login checkbox is greyed out | This system is not Linux, macOS or Windows. Use the manual route for your system. |
+| `It was started but stopped straight away: no battery was found...` | The monitor needs a battery. On a desktop PC or VM there is nothing to watch. The login entry stays registered; untick it if you do not want it. |
+| It says `Registered` but nothing starts at login | Run `python -m battery_alarm.startup status`: a *program is gone* warning means the files moved (untick and tick again). Windows: Task Manager > Startup apps may have it switched off. Linux: your desktop must honour autostart entries (GNOME, KDE, XFCE, Cinnamon, MATE do; a bare window manager such as i3 or dwm does not, so start it from that window manager's own config). Always check the log file too. |
+| Windows: a black console window appears at login | The console build is registered. Put `battery-alarm-settings.exe` in the same folder as `battery-alarm.exe` and run `startup enable` again. |
+| Windows: `The start-up command is N characters long` | Windows allows only 255 characters in that registry entry. Move the program to a shorter folder such as `C:\BatteryAlarm` and enable again. |
+| macOS: `Could not start it now (launchctl: ...)` | It is registered and will start at your next login. To find out why it would not load now: `launchctl print gui/$(id -u)/com.batteryalarm.monitor`. |
+| *Stop monitor* says it `did not stop within 5 seconds` | The monitor did not answer. The top line shows its PID; end that process with your system's task manager. |
 | The test buttons are silent | Volume may be 0, or the OS sound tools are missing; see "No sound on Linux". The notification still appears. |
 
 ---
@@ -720,6 +1102,20 @@ table you can fill in:
   `monitor stopped` line is logged; the stale lock file is detected on the next
   start.
 
+**Start at login**
+
+- Only tested for real on Linux (virtual desktop). The macOS and Windows code
+  paths are verified with fakes, not on real machines.
+- Linux uses an autostart entry, which does not restart the monitor after a
+  crash (the optional systemd route does) and needs a desktop that reads
+  autostart entries.
+- On macOS, enabling while a monitor is already running stops that one first so
+  launchd can own it; the alarm is briefly off.
+- On Windows the registry entry is limited to 255 characters, so very deep
+  folders must be shortened.
+- *Stop monitor* and `startup stop` only reach a monitor of the same user with
+  the same home folder.
+
 **Settings window**
 
 - Built with Tkinter, so it looks like a plain native-style window and, on
@@ -732,7 +1128,14 @@ table you can fill in:
 
 **Standalone executables**
 
-- Built and checked on Linux only; each OS needs its own build.
+- Built and checked on Linux only; each OS needs its own build, made on that OS
+  (and, on a Mac, for that type of Mac).
+- Windows: `battery-alarm.exe` is a console program. For the login entry use
+  `startup enable` with `battery-alarm-settings.exe` in the same folder: it
+  registers that window-less program (`battery-alarm-settings.exe monitor`).
+  Without it a black console window opens at every login.
+- macOS: the settings program is not an `.app` bundle, so Finder also opens a
+  Terminal window.
 
 ---
 
@@ -744,7 +1147,8 @@ table you can fill in:
     ├── README.md
     ├── config.example.ini       copy to ~/.battery_alarm/config.ini (or use the window)
     ├── docs/
-    │   └── settings-window.png  screenshot used in this README
+    │   ├── settings-window.png          screenshots used in this README
+    │   └── settings-window-startup.png
     ├── run_battery_alarm.py     entry script for services and the command-line executable
     ├── run_settings.py          entry script for the settings-window executable
     ├── battery_alarm/
@@ -762,13 +1166,14 @@ table you can fill in:
     │   ├── settings.py          Phase 5/7: defaults < config file < command line; validate, save
     │   ├── settings_form.py     Phase 7: the settings window's logic (no GUI code)
     │   ├── gui.py               Phase 7: the settings window (Tkinter)
-    │   ├── control.py           Phase 5: snooze requests (keyboard + request file)
+    │   ├── startup.py           Phase 8: one-click start at login (Linux, macOS, Windows), start/stop
+    │   ├── control.py           Phase 5/8: snooze and stop requests (keyboard + request file)
     │   ├── snooze.py            Phase 5: the snooze command
     │   ├── instance.py          Phase 6: single-instance lock, "is a monitor running?"
     │   ├── cli.py               Phase 6: one entry point with commands
     │   ├── service.py           Phase 6/7: generate start-at-login and menu files
     │   └── build_executable.py  Phase 6/7: optional PyInstaller build (two executables)
-    └── tests/                   19 files, 636 tests (see Tests)
+    └── tests/                   20 files, 734 tests (see Tests)
 
 Design rule kept throughout: battery reading, alarm output and decision logic
 are separate modules, each testable alone, and no threshold is hardcoded in
@@ -807,6 +1212,13 @@ logic. The settings window follows it too: all its rules live in
 | 24 | Command-line options vs the window | Command-line options win; the window cannot change them. Documented, and the generated startup files carry none by default |
 | 25 | Executables | Two: `battery-alarm` (all commands) and `battery-alarm-settings` (opens the window; no console on Windows) |
 | 26 | Not included | Switches to turn the low or the full alarm off completely. Setting the full level to 100 comes close; say if you want real on/off switches |
+| 28 | How "start at login" is registered | The simplest per-user mechanism on each system: an XDG autostart file (Linux), a LaunchAgent (macOS), the HKCU `Run` key (Windows). No administrator rights, no helper tools. Linux uses autostart rather than systemd because it runs inside the desktop session, which notifications and sound need |
+| 29 | When it takes effect | At once: the checkbox registers *and* starts the monitor, with no Save and no logout |
+| 30 | "Started" must be true | After starting, the monitor is watched for 1.5 s; if it quits (no battery, bad settings) you are told why instead of "running" |
+| 31 | Stopping the monitor | A `stop` request through the same request file as snooze, used by the **Stop monitor** button and `startup stop`. A hidden background monitor needs some way to quit |
+| 32 | Windows `.exe` at login | Register `battery-alarm-settings.exe monitor` (it has no console), which is why that program accepts other commands |
+| 33 | Window layout | Three tabs so the window stays under 640 px high on a small laptop screen; the percentages are on the first tab |
+| 27 | Login startup on Windows with the `.exe` | Superseded by 32. (Earlier: use the Python route, because the console build would show a black window.) |
 
 ---
 
@@ -820,7 +1232,8 @@ logic. The settings window follows it too: all its rules live in
 | 4 | Main monitoring loop, Ctrl+C shutdown, file logging | Approved |
 | 5 | Snooze, configurable thresholds/volume, config validation | Approved |
 | 6 | Background running, startup per OS, packaging, final tests | Approved (real-laptop final tests pending) |
-| 7 | Settings window, live reload, two executables | **Built, awaiting your approval** |
+| 7 | Settings window, live reload, two executables | Approved |
+| 8 | One-click start at login, Start/Stop buttons, tabbed window | **Built, awaiting your approval** |
 
 Phase 6 added: single-instance lock, wake-from-sleep handling, safe operation
 with no console (Windows `pythonw`), `--quiet`, the `cli` entry point and
@@ -843,6 +1256,15 @@ the window, and a second executable for it. Testing the window on a virtual
 screen found and fixed a layout that was too tall for a laptop screen (890 px
 down to 666 px), misaligned sliders and a clipped "100%" label; a log-message
 number format fixed along the way.
+
+Phase 8 added: one-click start at login for Linux, macOS and Windows
+(`startup.py`), a Startup tab with Start/Stop monitor buttons, a `stop` request
+for the running monitor, the `startup` command, and a window that now uses
+three tabs (it got shorter, 666 px to 566 px). Making "start now" honest turned
+up a real problem: on a machine without a battery the freshly started monitor
+quits at once, yet the first version said "It is running now"; it now says what
+happened. Five deliberate breaks of the new code (wrong order of the macOS
+commands, a wrong Windows registry bit and others) were each caught by a test.
 
 The sections below are the original notes and manual tests for Phases 1 to 5.
 

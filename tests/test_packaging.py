@@ -34,6 +34,8 @@ def routed(monkeypatch):
     (["--interval", "5"], ("monitor", ["--interval", "5"])),        # no command = monitor
     (["monitor", "--low", "25"], ("monitor", ["--low", "25"])),
     (["settings"], ("settings", [])),
+    (["startup", "enable"], ("startup", ["enable"])),
+    (["startup", "enable", "--", "--interval", "9"], ("startup", ["enable", "--", "--interval", "9"])),
     (["settings", "--config", "x.ini"], ("settings", ["--config", "x.ini"])),
     (["snooze", "--minutes", "3"], ("snooze", ["--minutes", "3"])),
     (["read", "--once"], ("read", ["--once"])),
@@ -250,3 +252,24 @@ def test_the_command_line_build_does_not_need_tkinter(monkeypatch, builds):
     monkeypatch.setattr(importlib.util, "find_spec",
                         lambda name: None if name == "tkinter" else object())
     assert build_executable.main(["--only", "cli"]) == 0
+
+
+def test_settings_program_can_run_any_command_for_a_window_less_login_job(tmp_path):
+    """On Windows battery-alarm-settings.exe has no console; the login entry runs
+    `battery-alarm-settings.exe monitor`, so it must accept other commands."""
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "run_settings.py"), "simulate", "35", "30"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert "low_alarm" in result.stdout
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "run_settings.py"), "startup", "status"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and "Start at login:" in result.stdout
+
+
+def test_startup_command_is_wired_into_the_cli(capsys):
+    assert "startup" in cli.COMMANDS
+    from battery_alarm import startup
+    assert cli._load("startup") is startup.main
+    assert cli.main(["--help"]) == 0 and "startup" in capsys.readouterr().out

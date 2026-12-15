@@ -1,5 +1,9 @@
 """Phase 6: generate the "start at login, run in the background" files.
 
+(Most people want the one-click version instead: `python -m battery_alarm.startup
+enable`, or the Startup tab of the settings window. This module is the advanced
+route: systemd, Task Scheduler, and files you can read before installing them.)
+
     python -m battery_alarm.service show                 # print file + commands
     python -m battery_alarm.service install              # write the file
     python -m battery_alarm.service show --target autostart

@@ -1,6 +1,7 @@
 """Drives the real settings window. Skipped automatically when Tkinter or a
 display is not available (for example over SSH)."""
 import sys
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -9,6 +10,7 @@ from battery_alarm import config, gui
 from battery_alarm.alarm import AlarmKind
 from battery_alarm.battery import BatteryStatus, NoBatteryError
 from battery_alarm.settings import Settings, load_settings, save_settings
+from battery_alarm.startup import StartupResult, StartupStatus
 
 tk = pytest.importorskip("tkinter")
 
@@ -34,8 +36,47 @@ def battery(percent=72.0, charging=False):
     return lambda: BatteryStatus(percent, charging)
 
 
+class FakeStartup:
+    """Stands in for StartupManager so the window never touches real login settings."""
+
+    def __init__(self, registered=False, supported=True, stale=False, notes=(),
+                 fail=False, running=None):
+        self.registered, self.supported, self.stale = registered, supported, stale
+        self.notes, self.fail, self.running = tuple(notes), fail, running
+        self.calls = []
+
+    def status(self):
+        if not self.supported:
+            return StartupStatus(False)
+        return StartupStatus(True, self.registered, "Linux autostart entry",
+                             "/home/you/.config/autostart/battery-alarm.desktop",
+                             self.stale, self.running, self.notes)
+
+    def enable(self, extra_args=(), start_now=True):
+        self.calls.append(("enable", list(extra_args)))
+        if self.fail:
+            return StartupResult(False, "enable failed")
+        self.registered = True
+        return StartupResult(True, "Registered: it will start at login. It is running now.")
+
+    def disable(self):
+        self.calls.append(("disable",))
+        if self.fail:
+            return StartupResult(False, "disable failed")
+        self.registered = False
+        return StartupResult(True, "Removed: it will no longer start at login.")
+
+    def start_now(self, extra_args=()):
+        self.calls.append(("start", list(extra_args)))
+        return StartupResult(not self.fail, "started" if not self.fail else "start failed")
+
+    def stop_monitor(self):
+        self.calls.append(("stop",))
+        return StartupResult(not self.fail, "stopped" if not self.fail else "stop failed")
+
+
 def make(root, tmp_path, *, saved=None, pid=None, alarm=None, confirm=None,
-         read_fn=None, **kwargs):
+         read_fn=None, startup=None, **kwargs):
     path = tmp_path / "config.ini"
     if saved is not None:
         save_settings(path, saved)
@@ -43,7 +84,7 @@ def make(root, tmp_path, *, saved=None, pid=None, alarm=None, confirm=None,
     window = gui.SettingsWindow(
         root, path, read_battery_fn=read_fn or battery(), monitor_pid_fn=lambda: pid,
         alarm_factory=factory, confirm_fn=confirm or (lambda t, m: False),
-        poll=False, **kwargs)
+        poll=False, startup_manager=startup or FakeStartup(), **kwargs)
     root.update()
     return window
 
@@ -213,7 +254,8 @@ def test_save_failure_is_reported_not_raised(root, tmp_path):
     blocker.write_text("a file")
     window = gui.SettingsWindow(root, blocker / "sub" / "config.ini",
                                 read_battery_fn=battery(), monitor_pid_fn=lambda: None,
-                                alarm_factory=lambda s: mock.Mock(), poll=False)
+                                alarm_factory=lambda s: mock.Mock(), poll=False,
+                                startup_manager=FakeStartup())
     assert window.save() is False
     assert "Could not save" in window.error_var.get()
 
@@ -241,7 +283,7 @@ def test_test_buttons_ring_the_real_alarm_with_the_values_on_screen(root, tmp_pa
     factory = mock.Mock(return_value=alarm)
     w = gui.SettingsWindow(root, tmp_path / "c.ini", read_battery_fn=battery(),
                            monitor_pid_fn=lambda: None, alarm_factory=factory,
-                           poll=False, test_seconds=60)
+                           poll=False, test_seconds=60, startup_manager=FakeStartup())
     w.vars["volume"].set("35")
     w.test_alarm(AlarmKind.LOW)
     assert factory.call_args[0][0].volume == 35         # the unsaved value is used
@@ -366,7 +408,8 @@ def test_closing_stops_a_running_test_alarm(root, tmp_path):
 def test_polling_updates_the_status_and_close_cancels_it(root, tmp_path):
     w = gui.SettingsWindow(root, tmp_path / "c.ini", read_battery_fn=battery(61),
                            monitor_pid_fn=lambda: 9, alarm_factory=lambda s: mock.Mock(),
-                           confirm_fn=lambda t, m: False, poll=True)
+                           confirm_fn=lambda t, m: False, poll=True,
+                           startup_manager=FakeStartup())
     root.update()
     assert "61%" in w.status_var.get() and w._poll_after is not None
     w.close()
@@ -402,3 +445,176 @@ def test_main_opens_the_window_with_the_chosen_file(monkeypatch, tmp_path):
 def test_the_settings_command_is_wired_into_the_cli():
     from battery_alarm import cli
     assert "settings" in cli.COMMANDS and cli._load("settings") is gui.main
+
+
+# =============================================================== Startup tab
+def tab_names(w):
+    return [w.notebook.tab(i, "text") for i in range(w.notebook.index("end"))]
+
+
+def test_the_window_has_three_tabs_with_the_levels_first(root, tmp_path):
+    w = make(root, tmp_path)
+    assert tab_names(w) == ["Alarm levels", "Sound and timing", "Startup"]
+    assert w.notebook.index(w.notebook.select()) == 0
+
+
+def test_the_window_is_short_enough_for_a_small_laptop_screen(root, tmp_path):
+    w = make(root, tmp_path)
+    w.notebook.select(2)
+    root.update_idletasks()
+    assert root.winfo_reqheight() <= 640            # a 768 px screen minus taskbar and title bar
+    assert root.winfo_reqwidth() <= 760
+
+
+def test_checkbox_shows_that_startup_is_off(root, tmp_path):
+    w = make(root, tmp_path, startup=FakeStartup(registered=False))
+    assert w.startup_flag.get() is False
+    assert "Not registered" in w.startup_detail_var.get()
+    assert "Linux autostart entry" in w.startup_detail_var.get()
+
+
+def test_checkbox_shows_that_startup_is_on(root, tmp_path):
+    w = make(root, tmp_path, startup=FakeStartup(registered=True))
+    assert w.startup_flag.get() is True
+    assert "Registered: Linux autostart entry" in w.startup_detail_var.get()
+    assert "battery-alarm.desktop" in w.startup_detail_var.get()
+
+
+def test_stale_registration_and_notes_are_shown(root, tmp_path):
+    w = make(root, tmp_path, startup=FakeStartup(registered=True, stale=True,
+                                                 notes=("Loaded in launchd.",)))
+    text = w.startup_detail_var.get()
+    assert "program it points at is gone" in text and "Loaded in launchd." in text
+
+
+def test_unsupported_system_disables_the_checkbox(root, tmp_path):
+    w = make(root, tmp_path, startup=FakeStartup(supported=False))
+    assert "disabled" in w.startup_check.state()
+    assert "not supported" in w.startup_detail_var.get()
+
+
+def test_one_click_registers_and_another_unregisters(root, tmp_path):
+    fake = FakeStartup()
+    w = make(root, tmp_path, startup=fake)
+    w.startup_check.invoke()                                  # click
+    assert fake.calls == [("enable", ["--config", str(tmp_path / "config.ini")])]
+    assert w.startup_flag.get() is True
+    assert "It is running now" in w.startup_message_var.get()
+    assert str(w.startup_message_label.cget("foreground")) == "#2e7d32"
+    assert "Registered: Linux autostart entry" in w.startup_detail_var.get()
+    w.startup_check.invoke()                                  # click again
+    assert fake.calls[-1] == ("disable",) and w.startup_flag.get() is False
+    assert "no longer start" in w.startup_message_var.get()
+
+
+def test_a_failed_registration_is_shown_and_the_checkbox_goes_back(root, tmp_path):
+    w = make(root, tmp_path, startup=FakeStartup(fail=True))
+    w.startup_check.invoke()
+    assert w.startup_message_var.get() == "enable failed"
+    assert str(w.startup_message_label.cget("foreground")) == "#b00020"
+    assert w.startup_flag.get() is False                      # shows the truth, not the click
+
+
+def test_a_crash_inside_the_manager_does_not_crash_the_window(root, tmp_path):
+    fake = FakeStartup()
+    fake.enable = mock.Mock(side_effect=RuntimeError("boom"))
+    w = make(root, tmp_path, startup=fake)
+    w.startup_check.invoke()
+    assert "Something went wrong: boom" in w.startup_message_var.get()
+    assert alive(root)
+
+
+def test_a_window_opened_with_a_custom_file_registers_a_monitor_that_uses_it(root, tmp_path):
+    fake = FakeStartup()
+    w = make(root, tmp_path, startup=fake)                    # tmp_path/config.ini, not the default
+    w.startup_check.invoke()
+    assert fake.calls == [("enable", ["--config", str(tmp_path / "config.ini")])]
+
+
+def test_a_window_using_the_default_file_adds_no_options(root, tmp_path):
+    fake = FakeStartup()
+    window = gui.SettingsWindow(
+        root, None, read_battery_fn=battery(), monitor_pid_fn=lambda: None,
+        alarm_factory=lambda s: mock.Mock(), poll=False, startup_manager=fake)
+    window.startup_check.invoke()
+    assert fake.calls == [("enable", [])]
+
+
+def test_start_and_stop_buttons_follow_the_monitor_state(root, tmp_path):
+    w = make(root, tmp_path, pid=4242)
+    w.update_status()
+    assert "disabled" in w.start_button.state() and "disabled" not in w.stop_button.state()
+    stopped = make(root, tmp_path, pid=None)
+    stopped.update_status()
+    assert "disabled" not in stopped.start_button.state() and "disabled" in stopped.stop_button.state()
+
+
+def running_and_stopped(root, tmp_path, fake):
+    """Two windows over one manager: one where a monitor runs, one where none does."""
+    running = make(root, tmp_path, pid=4242, startup=fake)
+    running.update_status()
+    stopped = make(root, tmp_path, pid=None, startup=fake)
+    stopped.update_status()
+    return running, stopped
+
+
+def test_start_and_stop_buttons_call_the_manager(root, tmp_path):
+    fake = FakeStartup()
+    running, stopped = running_and_stopped(root, tmp_path, fake)
+    stopped.start_button.invoke()
+    assert fake.calls[-1] == ("start", ["--config", str(tmp_path / "config.ini")])
+    assert stopped.startup_message_var.get() == "started"
+    running.stop_button.invoke()
+    assert fake.calls[-1] == ("stop",) and running.startup_message_var.get() == "stopped"
+
+
+def test_a_disabled_button_does_nothing(root, tmp_path):
+    fake = FakeStartup()
+    running, stopped = running_and_stopped(root, tmp_path, fake)
+    running.start_button.invoke()          # greyed out: a monitor is already running
+    stopped.stop_button.invoke()           # greyed out: there is nothing to stop
+    assert fake.calls == []
+
+
+def test_start_and_stop_failures_are_shown(root, tmp_path):
+    running, stopped = running_and_stopped(root, tmp_path, FakeStartup(fail=True))
+    stopped.start_button.invoke()
+    assert stopped.startup_message_var.get() == "start failed"
+    assert str(stopped.startup_message_label.cget("foreground")) == "#b00020"
+    running.stop_button.invoke()
+    assert running.startup_message_var.get() == "stop failed"
+
+
+def test_start_stop_crash_is_shown_not_raised(root, tmp_path):
+    fake = FakeStartup()
+    fake.start_now = mock.Mock(side_effect=RuntimeError("nope"))
+    fake.stop_monitor = mock.Mock(side_effect=RuntimeError("nada"))
+    running, stopped = running_and_stopped(root, tmp_path, fake)
+    stopped.start_button.invoke()
+    assert "Something went wrong: nope" in stopped.startup_message_var.get()
+    running.stop_button.invoke()
+    assert "Something went wrong: nada" in running.startup_message_var.get()
+
+
+def test_startup_changes_never_count_as_unsaved_settings(root, tmp_path):
+    w = make(root, tmp_path, saved=Settings())
+    w.startup_check.invoke()
+    assert not w.is_dirty()
+
+
+def test_returning_to_the_window_refreshes_the_checkbox(root, tmp_path):
+    fake = FakeStartup(registered=False)
+    w = make(root, tmp_path, startup=fake)
+    fake.registered = True                                    # changed from the command line
+    w._on_focus(SimpleNamespace(widget=w.startup_check))      # a child widget: ignored
+    assert w.startup_flag.get() is False
+    w._on_focus(SimpleNamespace(widget=root))                 # the window itself
+    assert w.startup_flag.get() is True
+
+
+def test_the_real_manager_is_used_by_default(root, tmp_path, monkeypatch):
+    from battery_alarm.startup import StartupManager
+    window = gui.SettingsWindow(root, tmp_path / "c.ini", read_battery_fn=battery(),
+                                monitor_pid_fn=lambda: None,
+                                alarm_factory=lambda s: mock.Mock(), poll=False)
+    assert isinstance(window._startup, StartupManager)

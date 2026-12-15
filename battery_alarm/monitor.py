@@ -284,6 +284,10 @@ class Monitor:
                 self._apply_snooze(command.seconds
                                    if command.seconds is not None
                                    else self._settings.snooze_seconds)
+            elif command.action == "stop":
+                logger.info("stop requested (from the settings window or "
+                            "`battery-alarm startup stop`)")
+                self.request_stop()
             else:
                 self._apply_cancel()
 
