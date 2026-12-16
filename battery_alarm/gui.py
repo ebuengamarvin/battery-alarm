@@ -534,6 +534,23 @@ class SettingsWindow:
         self.root.destroy()
 
 
+def _window_error(exc: Exception) -> str:
+    """Explain why no window could be opened (the real cause, not a guess)."""
+    text = str(exc)
+    if "init.tcl" in text or "Tcl wasn't installed" in text or "tk.tcl" in text:
+        return ("Cannot open the settings window: this Python installation has no "
+                "Tcl/Tk files.\n"
+                f"  Python in use: {sys.executable}\n"
+                f"  Installed in:  {sys.base_prefix}\n"
+                "Some Python builds (for example the one bundled with Laragon, or a "
+                "stripped-down or embedded Python) leave Tcl/Tk out. Install Python "
+                "from python.org with \"tcl/tk and IDLE\" ticked, create the "
+                "virtual environment with that Python, and try again. On "
+                "Ubuntu/Debian: sudo apt install python3-tk\n"
+                f"(Tk said: {text.splitlines()[0]})")
+    return f"Cannot open a window: {text}\nIs a desktop session running?"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Battery Alarm settings window.")
     parser.add_argument("--config", metavar="FILE",
@@ -545,8 +562,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         root = tk.Tk()
     except tk.TclError as exc:
-        print(f"Cannot open a window: {exc}\nIs a desktop session running?",
-              file=sys.stderr)
+        print(_window_error(exc), file=sys.stderr)
         return 1
     SettingsWindow(root, args.config)
     root.mainloop()

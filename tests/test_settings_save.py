@@ -77,7 +77,10 @@ def test_save_replaces_an_existing_file(tmp_path):
 
 
 def test_save_expands_the_home_folder(tmp_path, monkeypatch):
+    # "~" comes from HOME on Linux/macOS but from USERPROFILE on Windows
+    # (Python ignores HOME there), so point both at the temporary folder.
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     save_settings("~/ba/config.ini", Settings())
     assert (tmp_path / "ba" / "config.ini").is_file()
 

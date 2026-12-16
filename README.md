@@ -87,10 +87,10 @@ folder). Your prompt starts with `(.venv)` when it is active.
 
     pytest -v
 
-Expected: `734 passed` (about 9 seconds). The tests never make a sound and never
-touch your real `~/.battery_alarm` folder. The 61 window tests need a desktop
+Expected: `736 passed` (about 9 seconds). The tests never make a sound and never
+touch your real `~/.battery_alarm` folder. The 63 window tests need a desktop
 session. Over SSH or on a headless machine 57 of them are skipped instead and
-you see `677 passed, 57 skipped` (the other 4 do not need a screen).
+you see `679 passed, 57 skipped` (the other 4 do not need a screen).
 
 **7. Try it without draining the battery** (turn the volume up)
 
@@ -630,7 +630,7 @@ to recreate it.
 
     pytest -q
 
-Expect `734 passed`.
+Expect `736 passed`.
 
 **5. Build**
 
@@ -877,13 +877,13 @@ repository.
 
 ## Tests
 
-    pytest -v                                        # everything: 734 tests, about 10 s
+    pytest -v                                        # everything: 736 tests, about 10 s
     pytest tests/test_decision.py -v                 # one file
     pytest -k "wake or snooze" -v                    # by keyword
 
-The 61 tests in `test_gui.py` open the real settings window (hidden, never
+The 63 tests in `test_gui.py` open the real settings window (hidden, never
 shown) and need a desktop session. Without one (SSH, a server) 57 of them are
-skipped automatically and you see `677 passed, 57 skipped` (the other 4 do not
+skipped automatically and you see `679 passed, 57 skipped` (the other 4 do not
 need a screen). On a headless machine you can still run them with
 `sudo apt install xvfb` and `xvfb-run -a pytest`.
 
@@ -902,7 +902,7 @@ need a screen). On a headless machine you can still run them with
 | `test_settings_save.py` | 19 | writing the settings file: exact text, round trips, atomic save, failed save keeps the old file |
 | `test_settings_form.py` | 44 | the window's logic: buffers to levels, every field's error message, overlapping zones, the zone bar, the summary |
 | `test_reload.py` | 24 | live reload: a saved change is applied and checked at once, bad files are ignored, the alarm is reconfigured while ringing, threads end to end |
-| `test_gui.py` | 61 | the real window: loading, editing, errors blocking Save, saving, test buttons, drawing, closing with unsaved changes, polling, the Startup tab (checkbox, start/stop buttons, failures), staying short enough for a laptop screen |
+| `test_gui.py` | 63 | the real window: loading, editing, errors blocking Save, saving, test buttons, drawing, closing with unsaved changes, polling, the Startup tab (checkbox, start/stop buttons, failures), staying short enough for a laptop screen |
 | `test_startup.py` | 75 | start at login on Linux, macOS (fake `launchctl`) and Windows (fake registry): the exact files, commands and values, enable/disable twice, stale entries, honest "it quit straight away" messages, stop requests, a real detached process, a real monitor quitting on request; five deliberate code breaks were checked to make these tests fail |
 | `test_instance.py` | 30 | single-instance lock, stale and reused process ids, "is a monitor running?" |
 | `test_wake.py` | 26 | sleep/idle/wake with a simulated suspend: drained while asleep, charger plugged during sleep, snooze across sleep, no false wake-ups |
@@ -1043,6 +1043,7 @@ table you can fill in:
 | `build` says PyInstaller is not installed | `pip install pyinstaller` (build-time only). |
 | `The settings window needs Tkinter` | `sudo apt install python3-tk` (Ubuntu/Debian). Your existing venv picks it up without being recreated. |
 | `Cannot open a window` | There is no desktop session (for example over SSH). Run it on the laptop itself. |
+| `Can't find a usable init.tcl` / `this Python installation has no Tcl/Tk files` | The Python in use has no Tcl/Tk (seen with the Python that ships with Laragon). The message prints which Python it is. Windows: find the right one with `py -0p`, delete the venv (`Remove-Item -Recurse -Force .venv`), create it with `py -3.12 -m venv .venv` (use a version from that list, not a Laragon path), activate it and check `python -c "import tkinter; tkinter.Tk().destroy(); print('window ok')"`. If no python.org Python is listed, install one with **tcl/tk and IDLE** ticked. |
 | Building says Tkinter is missing | `sudo apt install python3-tk`, or build only the command-line executable with `--only cli`. |
 | Saved in the window but the monitor did not change | (1) the monitor is not running (the top line says so); (2) it was started with command-line options, which win over the file; (3) the values were invalid: look for `settings not reloaded` in the log. |
 | The window says the settings file has a problem | A hand edit has a mistake; the message names it. Fix the file, or press Save to replace it with the values shown. |
@@ -1053,6 +1054,7 @@ table you can fill in:
 | Windows: `The start-up command is N characters long` | Windows allows only 255 characters in that registry entry. Move the program to a shorter folder such as `C:\BatteryAlarm` and enable again. |
 | macOS: `Could not start it now (launchctl: ...)` | It is registered and will start at your next login. To find out why it would not load now: `launchctl print gui/$(id -u)/com.batteryalarm.monitor`. |
 | *Stop monitor* says it `did not stop within 5 seconds` | The monitor did not answer. The top line shows its PID; end that process with your system's task manager. |
+| Windows: `pytest` shows about 63 skipped tests | 6 skip on purpose (they need Linux/macOS signals). The other 57 are the settings-window tests, which are skipped when no window can be created, so the window itself may not work. Run `pytest -rs tests/test_gui.py` to see the reason, and `python -c "import tkinter; tkinter.Tk().destroy(); print('window ok')"` to check directly. If that fails, reinstall Python from python.org with **tcl/tk and IDLE** ticked. |
 | The test buttons are silent | Volume may be 0, or the OS sound tools are missing; see "No sound on Linux". The notification still appears. |
 
 ---
@@ -1173,7 +1175,7 @@ table you can fill in:
     │   ├── cli.py               Phase 6: one entry point with commands
     │   ├── service.py           Phase 6/7: generate start-at-login and menu files
     │   └── build_executable.py  Phase 6/7: optional PyInstaller build (two executables)
-    └── tests/                   20 files, 734 tests (see Tests)
+    └── tests/                   20 files, 736 tests (see Tests)
 
 Design rule kept throughout: battery reading, alarm output and decision logic
 are separate modules, each testable alone, and no threshold is hardcoded in

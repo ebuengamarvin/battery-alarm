@@ -431,6 +431,30 @@ def test_main_explains_a_missing_display(monkeypatch, capsys):
     assert "Cannot open a window" in capsys.readouterr().err
 
 
+def test_main_names_the_real_cause_when_tcl_tk_is_missing(monkeypatch, capsys):
+    """A real report from Windows: Laragon's Python has no Tcl/Tk files."""
+    def no_tcl():
+        raise tk.TclError("Can't find a usable init.tcl in the following directories: "
+                          "C:/laragon/bin/python/python-3.13/lib/tcl8.6 C:/laragon/bin/lib/tcl8.6")
+    monkeypatch.setattr(gui.tk, "Tk", no_tcl)
+    assert gui.main([]) == 1
+    err = capsys.readouterr().err
+    assert "no Tcl/Tk files" in err
+    assert sys.executable in err and sys.base_prefix in err      # which Python is the problem
+    assert "python.org" in err and "tcl/tk and IDLE" in err
+    assert "Is a desktop session running" not in err             # that would be misleading here
+    assert "Can't find a usable init.tcl" in err                 # Tk's own words are kept
+
+
+def test_main_still_blames_the_display_for_display_errors(monkeypatch, capsys):
+    def no_display():
+        raise tk.TclError("couldn't connect to display \":0\"")
+    monkeypatch.setattr(gui.tk, "Tk", no_display)
+    assert gui.main([]) == 1
+    err = capsys.readouterr().err
+    assert "Cannot open a window" in err and "desktop session" in err and "no Tcl/Tk" not in err
+
+
 def test_main_opens_the_window_with_the_chosen_file(monkeypatch, tmp_path):
     seen = {}
     fake_root = mock.Mock()
